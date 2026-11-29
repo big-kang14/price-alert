@@ -553,7 +553,14 @@ def toss_snapshot(st):
     total = {"KRW": num(amt.get("krw") or 0), "USD": num(amt.get("usd") or 0)}
     pa = res.get("totalPurchaseAmount") or {}
     buy = {"KRW": num(pa.get("krw") or 0), "USD": num(pa.get("usd") or 0)}
-    return {"t": int(time.time()), "total": total, "buy": buy, "items": items}
+    cash, cash_err = {}, []
+    for c in ("KRW", "USD"):  # 매수 가능 현금 (미수 미발생 기준)
+        try:
+            r = toss_call("GET", "/api/v1/buying-power", tok, acc, params={"currency": c})
+            cash[c] = num((r.get("result") or r).get("cashBuyingPower") or 0)
+        except RuntimeError as e:
+            cash_err.append(f"현금({c}) 조회 실패: {e}")
+    return {"t": int(time.time()), "total": total, "buy": buy, "items": items, "cash": cash, "errs": cash_err}
 
 
 def smoney(v, cur, signed=False):
@@ -632,9 +639,9 @@ def render_portfolio(every, now, g=None, gp=None, t=None, tp=None, errs=()):
         summ.append(["Gate", f"{money(g['total'])} USDT", _arrow(gp and gp.get('total'), g["total"]) or "첫 조회"])
     if t:
         for c, label in (("KRW", "토스 국내"), ("USD", "토스 미국")):
-            v = t["total"].get(c, 0)
+            v = t["total"].get(c, 0) + t.get("cash", {}).get(c, 0)
             if v or (t.get("buy", {}).get(c)):
-                pv = tp and tp["total"].get(c)
+                pv = (tp["total"].get(c, 0) + (tp.get("cash") or {}).get(c, 0)) if tp else None
                 summ.append([label, smoney(v, c), _arrow(pv, v) or "첫 조회"])
     if summ:
         lines.append(_table(summ))
@@ -675,8 +682,14 @@ def render_portfolio(every, now, g=None, gp=None, t=None, tp=None, errs=()):
                 rows.append([it["name"], smoney(it["buy"], c) if it["buy"] else "-", smoney(it["value"], c),
                              _p(it["buy"], it["value"]), smoney(pv, c) if pv else "-", smoney(it["value"], c), _p(pv, it["value"])])
             pv = tp and tp["total"].get(c)
-            rows.append(["합계", smoney(b, c) if b else "-", smoney(v, c), _p(b, v),
+            rows.append(["주식 합계", smoney(b, c) if b else "-", smoney(v, c), _p(b, v),
                          smoney(pv, c) if pv else "-", smoney(v, c), _p(pv, v)])
+            if c in t.get("cash", {}):
+                cv, pc = t["cash"][c], ((tp or {}).get("cash") or {}).get(c)
+                rows.append(["현금", "-", smoney(cv, c), "-", smoney(pc, c) if pc is not None else "-", smoney(cv, c), _p(pc, cv)])
+                tv = v + cv
+                ptv = (pv + pc) if (pv is not None and pv is not False and pc is not None) else None
+                rows.append(["총자산", "-", smoney(tv, c), "-", smoney(ptv, c) if ptv else "-", smoney(tv, c), _p(ptv, tv)])
         lines += ["", _table(rows) if len(rows) > 1 else "보유 종목 없음"]
     lines.append("```")
     lines += [f"⚠️ {e}" for e in errs]
@@ -718,8 +731,14 @@ def portfolio_table_rows(g=None, gp=None, t=None, tp=None):
                 rows.append([it["name"], smoney(it["buy"], c) if it["buy"] else "-", smoney(it["value"], c),
                              _p(it["buy"], it["value"]), smoney(pv, c) if pv else "-", smoney(it["value"], c), _p(pv, it["value"])])
             pv = tp and tp["total"].get(c)
-            rows.append(["합계", smoney(b, c) if b else "-", smoney(v, c), _p(b, v),
+            rows.append(["주식 합계", smoney(b, c) if b else "-", smoney(v, c), _p(b, v),
                          smoney(pv, c) if pv else "-", smoney(v, c), _p(pv, v)])
+            if c in t.get("cash", {}):
+                cv, pc = t["cash"][c], ((tp or {}).get("cash") or {}).get(c)
+                rows.append(["현금", "-", smoney(cv, c), "-", smoney(pc, c) if pc is not None else "-", smoney(cv, c), _p(pc, cv)])
+                tv = v + cv
+                ptv = (pv + pc) if (pv is not None and pv is not False and pc is not None) else None
+                rows.append(["총자산", "-", smoney(tv, c), "-", smoney(ptv, c) if ptv else "-", smoney(tv, c), _p(ptv, tv)])
     return rows
 
 
@@ -729,9 +748,10 @@ def portfolio_summary(every, g=None, gp=None, t=None, tp=None, errs=()):
         L.append(f"Gate  *{money(g['total'])} USDT*  {_arrow(gp and gp.get('total'), g['total']) or '첫 조회'}")
     if t:
         for c, label in (("KRW", "토스 국내"), ("USD", "토스 미국")):
-            v = t["total"].get(c, 0)
+            v = t["total"].get(c, 0) + t.get("cash", {}).get(c, 0)
             if v or t.get("buy", {}).get(c):
-                L.append(f"{label}  *{smoney(v, c)}*  {_arrow(tp and tp['total'].get(c), v) or '첫 조회'}")
+                pv = (tp["total"].get(c, 0) + (tp.get("cash") or {}).get(c, 0)) if tp else None
+                L.append(f"{label}  *{smoney(v, c)}*  {_arrow(pv, v) or '첫 조회'}")
     L += [f"⚠️ {e}" for e in errs]
     return "\n".join(L)
 
@@ -848,6 +868,7 @@ def main():
             if os.environ.get("TOSS_CLIENT_ID") and cfg.get("toss_portfolio", True):
                 try:
                     t = toss_snapshot(st)
+                    errs += [f"토스 {e}" for e in t.get("errs", [])]
                     if not force or "toss" not in st:
                         st["toss"] = t
                 except Exception as e:
