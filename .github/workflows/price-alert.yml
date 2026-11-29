@@ -6,8 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "check / report / test"
-        default: test
+        description: "check=평소 체크 / report=리포트 즉시 / test=연결 테스트"
+        type: choice
+        options: [check, report, test]
+        default: check
 
 permissions:
   contents: read
