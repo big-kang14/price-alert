@@ -1,7 +1,7 @@
 # 종목 설정 — 바꾸고 싶으면 Claude에게 말하면 됩니다.
 
 coin_hourly_report: true      # 매시 정각: 이전가격 > 현재가격 (등락률)
-portfolio_interval_h: 2       # Gate 보유자산: 2시간마다 (짝수 시 정각)
+portfolio_interval_h: 4       # Gate 보유자산: 4시간마다 (0·4·8·12·16·20시)
 
 spike:                        # 급등·급락 (1분봉 고가·저가 기준)
   window_min: 5               # 5분 안에
