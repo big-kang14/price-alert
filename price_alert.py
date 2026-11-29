@@ -379,6 +379,7 @@ def portfolio_snapshot(min_usdt=1.0):
             fut["pos"][p["contract"]] = {
                 "side": "롱" if size > 0 else "숏", "lev": p.get("leverage") or p.get("cross_leverage_limit") or "",
                 "value": num(p.get("value") or 0), "upnl": num(p.get("unrealised_pnl") or 0),
+                "entry": num(p.get("entry_price") or 0), "mark": num(p.get("mark_price") or 0),
             }
         ok += 1
     except RuntimeError as e:
@@ -428,6 +429,8 @@ def portfolio_lines(cur, prev):
         for k, p in f["pos"].items():
             lev = f" {p['lev']}x" if p["lev"] not in ("", "0", 0) else ""
             name = k.replace("_USDT", "")
+            if p.get("entry"):
+                lev += f"  진입 {cnum(p['entry'])}" + (f" → 현재 {cnum(p['mark'], p['entry'])}" if p.get("mark") else "")
             if k in ppos:
                 L.append(f"   └ {name} {p['side']}{lev}  손익 {money(ppos[k]['upnl'], True)} > {money(p['upnl'], True)}")
             else:
@@ -490,7 +493,9 @@ def toss_snapshot(st):
         }
     amt = ((res.get("marketValue") or {}).get("amount")) or {}
     total = {"KRW": num(amt.get("krw") or 0), "USD": num(amt.get("usd") or 0)}
-    return {"t": int(time.time()), "total": total, "items": items}
+    pa = res.get("totalPurchaseAmount") or {}
+    buy = {"KRW": num(pa.get("krw") or 0), "USD": num(pa.get("usd") or 0)}
+    return {"t": int(time.time()), "total": total, "buy": buy, "items": items}
 
 
 def smoney(v, cur, signed=False):
@@ -505,16 +510,20 @@ def toss_lines(cur, prev):
         if not v and not (prev and prev["total"].get(c)):
             continue
         label = "국내" if c == "KRW" else "미국"
+        b = cur.get("buy", {}).get(c, 0)
+        if b:
+            L.append(f"{label} 매수 {smoney(b, c)} · 수익률 {pct((v / b - 1) * 100)} ({smoney(v - b, c, True)})")
         if prev:
             p = prev["total"].get(c, 0)
             ch = f"{pct((v / p - 1) * 100)}, {smoney(v - p, c, True)}" if p else smoney(v - p, c, True)
-            L.append(f"{label} 총 {smoney(p, c)} > {smoney(v, c)} ({ch})")
+            L.append(f"{label} 평가 {smoney(p, c)} > {smoney(v, c)} ({ch})")
         else:
-            L.append(f"{label} 총 {smoney(v, c)} (첫 조회 — 다음 조회부터 변화 표시)")
+            L.append(f"{label} 평가 {smoney(v, c)} (첫 조회 — 다음 조회부터 변화 표시)")
     pit = (prev or {}).get("items", {})
     for sym, it in sorted(cur["items"].items(), key=lambda x: (x[1]["cur"] != "KRW", -x[1]["value"])):
         q = f"{it['qty']:,.4f}".rstrip("0").rstrip(".")
-        ret = f" · 수익률 {pct((it['value'] / it['buy'] - 1) * 100)}" if it["buy"] else ""
+        ret = (f" · 매수 {smoney(it['buy'], it['cur'])} · 수익률 {pct((it['value'] / it['buy'] - 1) * 100)}"
+               if it["buy"] else "")
         if sym in pit and pit[sym]["value"]:
             p = pit[sym]["value"]
             L.append(f"• {it['name']} {q}주  {smoney(p, it['cur'])} > {smoney(it['value'], it['cur'])} "
