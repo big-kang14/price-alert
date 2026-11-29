@@ -1,22 +1,5 @@
-# 종목 설정 — 바꾸고 싶으면 Claude에게 "BTC 목표가 13만으로" 처럼 말하면 됩니다.
-report_hours_kst: [9, 16, 23]
-
-spike: {window_min: 60, pct: 5, cooldown_min: 60}
-volume_surge: 3
-stock_day_levels: [5, 10, 15, 20]
-
-coins:
-  - symbol: BTC
-  - symbol: ETH
-  - symbol: SOL
-
-kr_stocks:
-  - {code: "005930", name: 삼성전자}
-  - {code: "000660", name: SK하이닉스}
-
-us_stocks:
-  - symbol: NVDA
-  - symbol: TSLA
-  - symbol: AAPL
-
-# 목표가 예시:  - {symbol: BTC, above: 120000, below: 85000}
+# 종목 설정 (현재 비어 있음 — 알림 꺼짐)
+report_hours_kst: []
+coins: []
+kr_stocks: []
+us_stocks: []
