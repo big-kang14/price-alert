@@ -327,7 +327,8 @@ def gate_private(path, **params):
                      proxies={"http": proxy, "https": proxy} if proxy else None, timeout=20)
     if r.status_code != 200:
         try:
-            msg = r.json().get("label") or r.json().get("message")
+            j = r.json()
+            msg = " ".join(x for x in (j.get("label"), j.get("message")) if x)
         except Exception:
             msg = ""
         raise RuntimeError(f"Gate {path} {r.status_code} {msg}")
@@ -493,6 +494,15 @@ def main():
 
     if mode == "test":
         post("✅ 가격 알림 봇 연결 테스트 성공")
+        if os.environ.get("GATE_API_KEY"):
+            proxy = (os.environ.get("GATE_PROXY") or "").strip()
+            try:
+                ip = requests.get("https://api.ipify.org", timeout=15,
+                                  proxies={"http": proxy, "https": proxy} if proxy else None).text.strip()
+                post(f"🔎 Gate 잔고조회 출구 IP: `{ip}` (프록시 {'사용' if proxy else '미사용'})\n"
+                     f"→ Gate API 키의 Bind IP 목록에 이 IP가 있어야 합니다.")
+            except Exception as e:
+                post(f"🔎 프록시 연결 실패: {type(e).__name__} — GATE_PROXY 값을 확인하세요.")
     if alerts:
         post("\n".join(alerts))
     coins = [a for a in assets if a["market"] == "coin"]
