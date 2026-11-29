@@ -1,0 +1,39 @@
+# 이 내용을 수정해서 GitHub Secret "WATCHLIST"에 통째로 붙여넣으세요.
+# (저장소에는 올리지 않습니다 → 보유 종목·평단이 외부에 노출되지 않음)
+
+report_hours_kst: [9, 16, 23]     # 정기 리포트 시각 (KST, 시 단위)
+
+spike:                            # 코인 급등·급락 기본값
+  window_min: 60                  # 최근 60분 동안
+  pct: 5                          # ±5% 이상 움직이면 알림
+  cooldown_min: 60                # 같은 알림은 60분에 한 번만
+
+volume_surge: 3                   # 코인 1시간 거래대금이 평소(24h 평균)의 3배 이상이면 알림 (끄려면 0)
+
+stock_day_levels: [5, 10, 15, 20] # 주식: 전일 대비 ±5%, 10%… 단계 돌파 때마다 알림 (장중에만)
+
+coins:                            # Gate.io USDT 마켓
+  - symbol: BTC
+    above: 120000                 # 이 가격 이상 돌파 시 (목록 가능: [110000, 120000])
+    below: 85000                  # 이 가격 이하 이탈 시
+    spike_pct: 4                  # 종목별 급등락 기준 (생략 시 위 기본값)
+    avg_price: 95000              # (선택) 평단 → 리포트에 수익률 표시
+    qty: 0.1                      # (선택) 수량 → 평가손익 표시
+  - symbol: ETH
+    above: 5000
+    below: 3000
+
+kr_stocks:                        # 6자리 종목코드
+  - code: "005930"
+    name: 삼성전자
+    above: 80000
+    below: 60000
+    avg_price: 65000
+    qty: 100
+
+us_stocks:                        # 티커
+  - symbol: NVDA
+    above: 200
+    below: 150
+  - symbol: TSLA
+    day_levels: [3, 6, 10]        # 종목별 단계 기준
