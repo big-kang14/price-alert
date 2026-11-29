@@ -408,7 +408,7 @@ def portfolio_lines(cur, prev):
     if prev:
         L.append(f"총 {money(prev['total'])} > {money(cur['total'])} USDT ({chg_str(prev['total'], cur['total'])})")
     else:
-        L.append(f"총 {money(cur['total'])} USDT (첫 조회 — 다음 시간부터 변화 표시)")
+        L.append(f"총 {money(cur['total'])} USDT (첫 조회 — 다음 조회부터 변화 표시)")
     pspot = (prev or {}).get("spot", {})
     for c, s in sorted(cur["spot"].items(), key=lambda x: -x[1]["value"]):
         q = f"{s['qty']:,.4f}".rstrip("0").rstrip(".")
@@ -432,6 +432,97 @@ def portfolio_lines(cur, prev):
                 L.append(f"   └ {name} {p['side']}{lev}  손익 {money(ppos[k]['upnl'], True)} > {money(p['upnl'], True)}")
             else:
                 L.append(f"   └ {name} {p['side']}{lev}  손익 {money(p['upnl'], True)}")
+    return L
+
+
+# ---------------------------------------------------------------- 토스증권 보유주식 (공식 Open API, 조회만)
+TOSS = "https://openapi.tossinvest.com"
+
+
+def _proxies():
+    p = (os.environ.get("GATE_PROXY") or "").strip()  # 같은 Fixie 고정 IP 사용
+    return {"http": p, "https": p} if p else None
+
+
+def toss_call(method, path, token=None, account=None, **kw):
+    h = {"Accept": "application/json"}
+    if token:
+        h["Authorization"] = f"Bearer {token}"
+    if account is not None:
+        h["X-Tossinvest-Account"] = str(account)
+    print(f"[토스 조회] {path} 프록시={'사용' if _proxies() else '미사용'}")
+    r = requests.request(method, TOSS + path, headers=h, proxies=_proxies(), timeout=20, **kw)
+    try:
+        j = r.json()
+    except Exception:
+        j = {}
+    if r.status_code != 200:
+        e = j.get("error") if isinstance(j.get("error"), dict) else {}
+        code = e.get("code") or j.get("error") or ""
+        raise RuntimeError(f"토스 {path} {r.status_code} {code} {e.get('message') or j.get('error_description') or ''}".strip())
+    return j
+
+
+def toss_snapshot(st):
+    tok = toss_call("POST", "/oauth2/token", data={
+        "grant_type": "client_credials",
+        "client_id": os.environ["TOSS_CLIENT_ID"], "client_secret": os.environ["TOSS_CLIENT_SECRET"],
+    })["access_token"]
+    acc = st.get("toss_account")
+    if not acc:  # 계좌번호(accountSeq)는 한 번만 조회해서 저장 → 프록시 사용량 절약
+        accs = toss_call("GET", "/api/v1/accounts", tok)["result"] or []
+        if not accs:
+            raise RuntimeError("토스 계좌가 없습니다")
+        acc = next((a for a in accs if a.get("accountType") == "BROKERAGE"), accs[0])["accountSeq"]
+        st["toss_account"] = acc
+    try:
+        res = toss_call("GET", "/api/v1/holdings", tok, acc)["result"]
+    except RuntimeError:
+        st.pop("toss_account", None)  # 계좌 정보가 바뀐 경우 다음에 다시 조회
+        raise
+    items = {}
+    for it in res.get("items") or []:
+        mv = it.get("marketValue") or {}
+        items[it["symbol"]] = {
+            "name": it.get("name") or it["symbol"], "cur": it.get("currency") or "KRW",
+            "qty": num(it.get("quantity") or 0), "value": num(mv.get("amount") or 0),
+            "buy": num(mv.get("purchaseAmount") or 0),
+        }
+    amt = ((res.get("marketValue") or {}).get("amount")) or {}
+    total = {"KRW": num(amt.get("krw") or 0), "USD": num(amt.get("usd") or 0)}
+    return {"t": int(time.time()), "total": total, "items": items}
+
+
+def smoney(v, cur, signed=False):
+    sign = ("+" if v >= 0 else "-") if signed else ("-" if v < 0 else "")
+    return f"{sign}{abs(v):,.0f}원" if cur == "KRW" else f"{sign}${abs(v):,.2f}"
+
+
+def toss_lines(cur, prev):
+    L = []
+    for c in ("KRW", "USD"):
+        v = cur["total"].get(c, 0)
+        if not v and not (prev and prev["total"].get(c)):
+            continue
+        label = "국내" if c == "KRW" else "미국"
+        if prev:
+            p = prev["total"].get(c, 0)
+            ch = f"{pct((v / p - 1) * 100)}, {smoney(v - p, c, True)}" if p else smoney(v - p, c, True)
+            L.append(f"{label} 총 {smoney(p, c)} > {smoney(v, c)} ({ch})")
+        else:
+            L.append(f"{label} 총 {smoney(v, c)} (첫 조회 — 다음 조회부터 변화 표시)")
+    pit = (prev or {}).get("items", {})
+    for sym, it in sorted(cur["items"].items(), key=lambda x: (x[1]["cur"] != "KRW", -x[1]["value"])):
+        q = f"{it['qty']:,.4f}".rstrip("0").rstrip(".")
+        ret = f" · 수익률 {pct((it['value'] / it['buy'] - 1) * 100)}" if it["buy"] else ""
+        if sym in pit and pit[sym]["value"]:
+            p = pit[sym]["value"]
+            L.append(f"• {it['name']} {q}주  {smoney(p, it['cur'])} > {smoney(it['value'], it['cur'])} "
+                     f"({pct((it['value'] / p - 1) * 100)}){ret}")
+        else:
+            L.append(f"• {it['name']} {q}주  {smoney(it['value'], it['cur'])}{ret}")
+    if not cur["items"]:
+        L.append("보유 종목 없음")
     return L
 
 
@@ -522,6 +613,15 @@ def main():
             except Exception as e:
                 print("[오류] 보유자산 조회:", type(e).__name__)
                 parts.append(f"*💰 보유자산*\n⚠️ 조회 실패 ({str(e)[:120]})")
+        if os.environ.get("TOSS_CLIENT_ID") and cfg.get("toss_portfolio", True) and (force or now.hour % every == 0):
+            try:
+                snap = toss_snapshot(st)
+                parts.append(f"*📊 보유주식 · 토스* ({every}시간 변화)\n" + "\n".join(toss_lines(snap, st.get("toss"))))
+                if not force or "toss" not in st:
+                    st["toss"] = snap
+            except Exception as e:
+                print("[오류] 토스 조회:", type(e).__name__)
+                parts.append(f"*📊 보유주식 · 토스*\n⚠️ 조회 실패 ({str(e)[:200]})")
         if coins and cfg.get("coin_hourly_report", True):
             msg = coin_hourly_report(coins, st, now, force=True)
             if msg:
