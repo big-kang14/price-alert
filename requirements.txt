@@ -1,3 +1,5 @@
-requests
-pyyaml
-yfinance
+# 버전 고정: 외부 업데이트로 설치가 깨지지 않도록 (2026-11-30 확인)
+requests==2.34.2
+pyyaml==6.0.4
+yfinance==1.8.0
+lxml==6.1.0
