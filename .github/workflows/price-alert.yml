@@ -44,6 +44,7 @@ jobs:
           WATCHLIST: ${{ secrets.WATCHLIST }}
           GATE_API_KEY: ${{ secrets.GATE_API_KEY }}
           GATE_API_SECRET: ${{ secrets.GATE_API_SECRET }}
+          GATE_PROXY: ${{ secrets.GATE_PROXY }}
 
       - name: 상태 저장
         if: always()

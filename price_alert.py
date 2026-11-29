@@ -320,9 +320,10 @@ def gate_private(path, **params):
     body_hash = hashlib.sha512(b"").hexdigest()
     sign_str = "\n".join(["GET", "/api/v4" + path, query, body_hash, ts])
     sign = hmac.new(secret.encode(), sign_str.encode(), hashlib.sha512).hexdigest()
+    proxy = (os.environ.get("GATE_PROXY") or "").strip()  # 고정 IP 프록시(Fixie) — 잔고 조회만 경유
     r = requests.get(GATE + path + ("?" + query if query else ""),
                      headers={"KEY": key, "Timestamp": ts, "SIGN": sign, "Accept": "application/json"},
-                     timeout=10)
+                     proxies={"http": proxy, "https": proxy} if proxy else None, timeout=20)
     if r.status_code != 200:
         try:
             msg = r.json().get("label") or r.json().get("message")
