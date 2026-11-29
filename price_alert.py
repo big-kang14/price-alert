@@ -321,6 +321,7 @@ def gate_private(path, **params):
     sign_str = "\n".join(["GET", "/api/v4" + path, query, body_hash, ts])
     sign = hmac.new(secret.encode(), sign_str.encode(), hashlib.sha512).hexdigest()
     proxy = (os.environ.get("GATE_PROXY") or "").strip()  # 고정 IP 프록시(Fixie) — 잔고 조회만 경유
+    print(f"[Gate 잔고조회] {path} 프록시={'사용' if proxy else '미사용'}")
     r = requests.get(GATE + path + ("?" + query if query else ""),
                      headers={"KEY": key, "Timestamp": ts, "SIGN": sign, "Accept": "application/json"},
                      proxies={"http": proxy, "https": proxy} if proxy else None, timeout=20)
@@ -334,26 +335,29 @@ def gate_private(path, **params):
 
 
 def portfolio_snapshot(min_usdt=1.0):
-    """현물 코인별 수량·평가액 + 선물 계정 평가액·포지션 (USDT 기준)"""
+    """현물/통합계정 코인별 수량·평가액 + 선물 계정 평가액·포지션 (USDT 기준). 일부 실패해도 나머지는 표시"""
     prices = {t["currency_pair"]: num(t["last"]) for t in gate_get("/spot/tickers")
               if t.get("last") not in (None, "")}
+    errs, ok = [], 0
     qty = {}
     try:
         for b in gate_private("/spot/accounts"):
             q = num(b.get("available") or 0) + num(b.get("locked") or 0)
             if q > 0:
                 qty[b["currency"]] = qty.get(b["currency"], 0) + q
-    except RuntimeError:
-        qty = {}
+        ok += 1
+    except RuntimeError as e:
+        errs.append(f"현물: {e}")
     if not qty:  # 통합계정(Unified) 사용 시
         try:
             u = gate_private("/unified/accounts")
             for cur, b in (u.get("balances") or {}).items():
-                q = num(b.get("available") or 0) + num(b.get("freeze") or 0)
+                q = num(b.get("equity") or 0) or (num(b.get("available") or 0) + num(b.get("freeze") or 0))
                 if q > 0:
                     qty[cur] = q
-        except RuntimeError:
-            pass
+            ok += 1
+        except RuntimeError as e:
+            errs.append(f"통합계정: {e}")
     spot = {}
     for cur, q in qty.items():
         px = 1.0 if cur in ("USDT", "USDC") else prices.get(f"{cur}_USDT")
@@ -375,11 +379,16 @@ def portfolio_snapshot(min_usdt=1.0):
                 "side": "롱" if size > 0 else "숏", "lev": p.get("leverage") or p.get("cross_leverage_limit") or "",
                 "value": num(p.get("value") or 0), "upnl": num(p.get("unrealised_pnl") or 0),
             }
+        ok += 1
     except RuntimeError as e:
-        if "futures" in str(e) and "USER_NOT_FOUND" not in str(e):
-            raise
+        if "USER_NOT_FOUND" in str(e):
+            ok += 1  # 선물 계정 미개설
+        else:
+            errs.append(f"선물: {e}")
+    if ok == 0:
+        raise RuntimeError(" / ".join(errs))
     total = sum(s["value"] for s in spot.values()) + fut["equity"]
-    return {"t": int(time.time()), "total": total, "spot": spot, "fut": fut}
+    return {"t": int(time.time()), "total": total, "spot": spot, "fut": fut, "errs": errs}
 
 
 def money(v, signed=False):
@@ -491,11 +500,13 @@ def main():
     hour_key = now.strftime("%Y%m%d%H")
     if force or st.get("hourly") != hour_key:
         parts = []
-        every = int(cfg.get("portfolio_interval_h", 2))  # 보유자산은 N시간마다 (프록시 사용량 절약)
+        every = int(cfg.get("portfolio_interval_h", 4))  # 보유자산은 N시간마다 (프록시 사용량 절약)
         if os.environ.get("GATE_API_KEY") and cfg.get("portfolio", True) and (force or now.hour % every == 0):
             try:
                 snap = portfolio_snapshot(float(cfg.get("portfolio_min_usdt", 1)))
-                parts.append(f"*💰 보유자산* ({every}시간 변화)\n" + "\n".join(portfolio_lines(snap, st.get("portfolio"))))
+                body = portfolio_lines(snap, st.get("portfolio"))
+                body += [f"⚠️ 일부 조회 실패 ({e})" for e in snap.get("errs", [])]
+                parts.append(f"*💰 보유자산* ({every}시간 변화)\n" + "\n".join(body))
                 if not force or "portfolio" not in st:  # 수동 테스트가 1시간 비교 기준을 흐트러뜨리지 않게
                     st["portfolio"] = snap
             except Exception as e:
