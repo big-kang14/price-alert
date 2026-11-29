@@ -56,12 +56,12 @@ def save_state(st):
 def post(text):
     url = os.environ.get("SLACK_WEBHOOK_URL")
     if not url:
-        print("[SLACK 미설정]\n" + text)
+        print("[SLACK 미설정]" + ("" if os.environ.get("CI") else "\n" + text))
         return
     for i in range(0, len(text), 3500):  # 긴 메시지는 나눠서 전송
         r = requests.post(url, json={"text": text[i:i + 3500]}, timeout=10)
         if r.status_code != 200:
-            print("Slack 전송 실패:", r.status_code, r.text)
+            print("Slack 전송 실패:", r.status_code)
 
 
 # ---------------------------------------------------------------- 시세 조회
@@ -288,7 +288,7 @@ def coin_hourly_report(coins, st, now, force=False):
     st["hourly"] = key
     if not lines:
         return None
-    head = f"*📋 코인 시세* {datetime.fromtimestamp(end_t, KST):%m/%d %H:%M}" if end_t else "*📋 코인 시세*"
+    head = "*📈 시세 (1시간)*"
     return head + "\n" + "\n".join(lines)
 
 
@@ -308,6 +308,120 @@ def check_stock_levels(a, q, cfg, st, out):
         out.append(f"{icon} *{a['name']}* 전일 대비 {pct(d)} ({'+' if d > 0 else '-'}{reached:g}% 돌파) "
                    f"→ {fmt(a['market'], q['price'])}")
     st["levels"][a["id"]] = rec
+
+
+# ---------------------------------------------------------------- Gate 보유자산 (조회 전용 키)
+def gate_private(path, **params):
+    import hashlib, hmac
+    from urllib.parse import urlencode
+    key, secret = os.environ["GATE_API_KEY"], os.environ["GATE_API_SECRET"]
+    query = urlencode(params)
+    ts = str(int(time.time()))
+    body_hash = hashlib.sha512(b"").hexdigest()
+    sign_str = "\n".join(["GET", "/api/v4" + path, query, body_hash, ts])
+    sign = hmac.new(secret.encode(), sign_str.encode(), hashlib.sha512).hexdigest()
+    r = requests.get(GATE + path + ("?" + query if query else ""),
+                     headers={"KEY": key, "Timestamp": ts, "SIGN": sign, "Accept": "application/json"},
+                     timeout=10)
+    if r.status_code != 200:
+        try:
+            msg = r.json().get("label") or r.json().get("message")
+        except Exception:
+            msg = ""
+        raise RuntimeError(f"Gate {path} {r.status_code} {msg}")
+    return r.json()
+
+
+def portfolio_snapshot(min_usdt=1.0):
+    """현물 코인별 수량·평가액 + 선물 계정 평가액·포지션 (USDT 기준)"""
+    prices = {t["currency_pair"]: num(t["last"]) for t in gate_get("/spot/tickers")
+              if t.get("last") not in (None, "")}
+    qty = {}
+    try:
+        for b in gate_private("/spot/accounts"):
+            q = num(b.get("available") or 0) + num(b.get("locked") or 0)
+            if q > 0:
+                qty[b["currency"]] = qty.get(b["currency"], 0) + q
+    except RuntimeError:
+        qty = {}
+    if not qty:  # 통합계정(Unified) 사용 시
+        try:
+            u = gate_private("/unified/accounts")
+            for cur, b in (u.get("balances") or {}).items():
+                q = num(b.get("available") or 0) + num(b.get("freeze") or 0)
+                if q > 0:
+                    qty[cur] = q
+        except RuntimeError:
+            pass
+    spot = {}
+    for cur, q in qty.items():
+        px = 1.0 if cur in ("USDT", "USDC") else prices.get(f"{cur}_USDT")
+        if px is None:
+            continue
+        v = q * px
+        if v >= min_usdt:
+            spot[cur] = {"qty": q, "value": v}
+    fut = {"equity": 0.0, "upnl": 0.0, "pos": {}}
+    try:
+        acc = gate_private("/futures/usdt/accounts")
+        fut["upnl"] = num(acc.get("unrealised_pnl") or 0)
+        fut["equity"] = num(acc.get("total") or 0) + fut["upnl"]
+        for p in gate_private("/futures/usdt/positions"):
+            size = num(p.get("size") or 0)
+            if size == 0:
+                continue
+            fut["pos"][p["contract"]] = {
+                "side": "롱" if size > 0 else "숏", "lev": p.get("leverage") or p.get("cross_leverage_limit") or "",
+                "value": num(p.get("value") or 0), "upnl": num(p.get("unrealised_pnl") or 0),
+            }
+    except RuntimeError as e:
+        if "futures" in str(e) and "USER_NOT_FOUND" not in str(e):
+            raise
+    total = sum(s["value"] for s in spot.values()) + fut["equity"]
+    return {"t": int(time.time()), "total": total, "spot": spot, "fut": fut}
+
+
+def money(v, signed=False):
+    s = f"{abs(v):,.2f}"
+    return (("+" if v >= 0 else "-") if signed else ("-" if v < 0 else "")) + s
+
+
+def chg_str(a, b):
+    if a:
+        return f"{pct((b / a - 1) * 100)}, {money(b - a, True)}"
+    return money(b - a, True)
+
+
+def portfolio_lines(cur, prev):
+    L = []
+    if prev:
+        L.append(f"총 {money(prev['total'])} > {money(cur['total'])} USDT ({chg_str(prev['total'], cur['total'])})")
+    else:
+        L.append(f"총 {money(cur['total'])} USDT (첫 조회 — 다음 시간부터 변화 표시)")
+    pspot = (prev or {}).get("spot", {})
+    for c, s in sorted(cur["spot"].items(), key=lambda x: -x[1]["value"]):
+        q = f"{s['qty']:,.4f}".rstrip("0").rstrip(".")
+        if c in pspot:
+            p = pspot[c]["value"]
+            L.append(f"• {c} {q}  {money(p)} > {money(s['value'])} ({pct((s['value'] / p - 1) * 100) if p else '-'})")
+        else:
+            L.append(f"• {c} {q}  {money(s['value'])}")
+    f, pf = cur["fut"], (prev or {}).get("fut", {})
+    if f["equity"] or f["pos"]:
+        if pf:
+            L.append(f"• 선물계정 {money(pf.get('equity', 0))} > {money(f['equity'])} "
+                     f"(평가손익 {money(pf.get('upnl', 0), True)} > {money(f['upnl'], True)})")
+        else:
+            L.append(f"• 선물계정 {money(f['equity'])} (평가손익 {money(f['upnl'], True)})")
+        ppos = pf.get("pos", {}) if pf else {}
+        for k, p in f["pos"].items():
+            lev = f" {p['lev']}x" if p["lev"] not in ("", "0", 0) else ""
+            name = k.replace("_USDT", "")
+            if k in ppos:
+                L.append(f"   └ {name} {p['side']}{lev}  손익 {money(ppos[k]['upnl'], True)} > {money(p['upnl'], True)}")
+            else:
+                L.append(f"   └ {name} {p['side']}{lev}  손익 {money(p['upnl'], True)}")
+    return L
 
 
 # ---------------------------------------------------------------- 정기 리포트
@@ -372,10 +486,26 @@ def main():
     if alerts:
         post("\n".join(alerts))
     coins = [a for a in assets if a["market"] == "coin"]
-    if coins and cfg.get("coin_hourly_report", True):
-        msg = coin_hourly_report(coins, st, now, force=mode in ("report", "test"))
-        if msg:
-            post(msg)
+    force = mode in ("report", "test")
+    hour_key = now.strftime("%Y%m%d%H")
+    if force or st.get("hourly") != hour_key:
+        parts = []
+        if os.environ.get("GATE_API_KEY") and cfg.get("portfolio", True):
+            try:
+                snap = portfolio_snapshot(float(cfg.get("portfolio_min_usdt", 1)))
+                parts.append("*💰 보유자산*\n" + "\n".join(portfolio_lines(snap, st.get("portfolio"))))
+                if not force or "portfolio" not in st:  # 수동 테스트가 1시간 비교 기준을 흐트러뜨리지 않게
+                    st["portfolio"] = snap
+            except Exception as e:
+                print("[오류] 보유자산 조회:", type(e).__name__)
+                parts.append(f"*💰 보유자산*\n⚠️ 조회 실패 ({str(e)[:120]})")
+        if coins and cfg.get("coin_hourly_report", True):
+            msg = coin_hourly_report(coins, st, now, force=True)
+            if msg:
+                parts.append(msg)
+        st["hourly"] = hour_key
+        if parts:
+            post(f"*🕐 {now:%m/%d %H}:00 정기 알림*\n\n" + "\n\n".join(parts))
     stock_rows = [(a, q) for a, q in rows if a["market"] != "coin"]
     if stock_rows and (mode in ("report", "test") or report_due(cfg, st, now)):
         post(build_report(stock_rows, now))
