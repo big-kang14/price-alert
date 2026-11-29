@@ -560,7 +560,29 @@ def toss_snapshot(st):
             cash[c] = num((r.get("result") or r).get("cashBuyingPower") or 0)
         except RuntimeError as e:
             cash_err.append(f"현금({c}) 조회 실패: {e}")
-    return {"t": int(time.time()), "total": total, "buy": buy, "items": items, "cash": cash, "errs": cash_err}
+    pending = {}
+    if cash:  # 미체결 매수 주문에 묶인 금액을 현금에 다시 더함
+        try:
+            r = toss_call("GET", "/api/v1/orders", tok, acc, params={"status": "OPEN"})
+            for o in ((r.get("result") or {}).get("orders") or []):
+                if str(o.get("side", "")).upper() != "BUY":
+                    continue
+                c = str(o.get("currency") or ("KRW" if str(o.get("symbol", "")).isdigit() else "USD")).upper()
+                left = num(o.get("quantity") or 0) - num(((o.get("execution") or {}).get("filledQuantity")) or 0)
+                if o.get("price") not in (None, ""):
+                    amt = num(o["price"]) * max(left, 0)
+                elif o.get("orderAmount") not in (None, ""):
+                    amt = num(o["orderAmount"])  # 금액 기반 미국 시장가 매수
+                else:
+                    amt = 0
+                pending[c] = pending.get(c, 0) + amt
+            for c, v in pending.items():
+                if c in cash:
+                    cash[c] += v
+        except RuntimeError as e:
+            cash_err.append(f"미체결 주문 조회 실패(현금에 미체결 금액 미포함): {e}")
+    return {"t": int(time.time()), "total": total, "buy": buy, "items": items, "cash": cash,
+            "pending": pending, "errs": cash_err}
 
 
 def smoney(v, cur, signed=False):
@@ -687,6 +709,8 @@ def render_portfolio(every, now, g=None, gp=None, t=None, tp=None, errs=()):
             if c in t.get("cash", {}):
                 cv, pc = t["cash"][c], ((tp or {}).get("cash") or {}).get(c)
                 rows.append(["현금", "-", smoney(cv, c), "-", smoney(pc, c) if pc is not None else "-", smoney(cv, c), _p(pc, cv)])
+                if t.get("pending", {}).get(c):
+                    rows.append(["└ 미체결 매수 포함", "-", smoney(t["pending"][c], c), "-", "-", "-", "-"])
                 tv = v + cv
                 ptv = (pv + pc) if (pv is not None and pv is not False and pc is not None) else None
                 rows.append(["총자산", "-", smoney(tv, c), "-", smoney(ptv, c) if ptv else "-", smoney(tv, c), _p(ptv, tv)])
@@ -736,6 +760,8 @@ def portfolio_table_rows(g=None, gp=None, t=None, tp=None):
             if c in t.get("cash", {}):
                 cv, pc = t["cash"][c], ((tp or {}).get("cash") or {}).get(c)
                 rows.append(["현금", "-", smoney(cv, c), "-", smoney(pc, c) if pc is not None else "-", smoney(cv, c), _p(pc, cv)])
+                if t.get("pending", {}).get(c):
+                    rows.append(["└ 미체결 매수 포함", "-", smoney(t["pending"][c], c), "-", "-", "-", "-"])
                 tv = v + cv
                 ptv = (pv + pc) if (pv is not None and pv is not False and pc is not None) else None
                 rows.append(["총자산", "-", smoney(tv, c), "-", smoney(ptv, c) if ptv else "-", smoney(tv, c), _p(ptv, tv)])
