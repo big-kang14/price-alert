@@ -558,7 +558,7 @@ def toss_snapshot(st):
 
 def smoney(v, cur, signed=False):
     sign = ("+" if v >= 0 else "-") if signed else ("-" if v < 0 else "")
-    return f"{sign}{abs(v):,.0f}원" if cur == "KRW" else f"{sign}${abs(v):,.2f}"
+    return f"{sign}₩{abs(v):,.0f}" if cur == "KRW" else f"{sign}${abs(v):,.2f}"
 
 
 def toss_lines(cur, prev):
