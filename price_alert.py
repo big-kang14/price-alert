@@ -238,6 +238,27 @@ def check_targets(a, q, st, out):
                     st["armed"][key] = True
 
 
+def spike_probe(a, cfg):
+    """test 모드 점검용: 최근 40분 1분봉으로 'N분 안 최대 상승/하락'을 실제 알림 로직과 같은 방식으로 계산"""
+    sp = cfg.get("spike") or {}
+    win = int(a["cfg"].get("spike_window_min", sp.get("window_min", 5)))
+    thr = float(a["cfg"].get("spike_pct", sp.get("pct", 5)))
+    rows = gate_candles(a, "1m", 40)
+    up = down = (0.0, None, None)
+    for j, cj in enumerate(rows):
+        w = rows[max(0, j - win + 1): j + 1]
+        bull, bear = cj["c"] >= cj["o"], cj["c"] <= cj["o"]
+        lo = min([r["l"] for r in w[:-1]] + [cj["l"] if bull else cj["o"]])
+        hi = max([r["h"] for r in w[:-1]] + [cj["h"] if bear else cj["o"]])
+        if lo > 0 and (cj["h"] / lo - 1) * 100 > up[0]:
+            up = ((cj["h"] / lo - 1) * 100, lo, cj["h"])
+        if hi > 0 and (cj["l"] / hi - 1) * 100 < down[0]:
+            down = ((cj["l"] / hi - 1) * 100, hi, cj["l"])
+    span = f"{hm(rows[0]['t'])}~{hm(rows[-1]['t'])}" if rows else "-"
+    return (f"• {a['name']}  1분봉 {len(rows)}개({span})  {win}분 최대 상승 {pct(up[0])} / 하락 {pct(down[0])}"
+            f"  (기준 ±{thr:g}%{' → 알림 대상' if up[0] >= thr or -down[0] >= thr else ''})")
+
+
 def check_coin_spike(a, cfg, st, out):
     """1분봉 고가·저가 기준: N분 안에 저가→고가 +X% (급등) / 고가→저가 -X% (급락)"""
     sp = cfg.get("spike") or {}
@@ -782,6 +803,15 @@ def main():
 
     if mode == "test":
         post("✅ 가격 알림 봇 연결 테스트 성공")
+        probe = []
+        for a in assets:
+            if a["market"] == "coin":
+                try:
+                    probe.append(spike_probe(a, cfg))
+                except Exception as e:
+                    probe.append(f"• {a['name']}  점검 실패 ({e})")
+        if probe:
+            post("*🔎 급등·급락 점검* (실제 Gate 데이터, 최근 40분)\n" + "\n".join(probe))
         if os.environ.get("GATE_API_KEY"):
             proxy = (os.environ.get("GATE_PROXY") or "").strip()
             try:
