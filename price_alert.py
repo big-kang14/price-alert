@@ -491,10 +491,11 @@ def main():
     hour_key = now.strftime("%Y%m%d%H")
     if force or st.get("hourly") != hour_key:
         parts = []
-        if os.environ.get("GATE_API_KEY") and cfg.get("portfolio", True):
+        every = int(cfg.get("portfolio_interval_h", 2))  # 보유자산은 N시간마다 (프록시 사용량 절약)
+        if os.environ.get("GATE_API_KEY") and cfg.get("portfolio", True) and (force or now.hour % every == 0):
             try:
                 snap = portfolio_snapshot(float(cfg.get("portfolio_min_usdt", 1)))
-                parts.append("*💰 보유자산*\n" + "\n".join(portfolio_lines(snap, st.get("portfolio"))))
+                parts.append(f"*💰 보유자산* ({every}시간 변화)\n" + "\n".join(portfolio_lines(snap, st.get("portfolio"))))
                 if not force or "portfolio" not in st:  # 수동 테스트가 1시간 비교 기준을 흐트러뜨리지 않게
                     st["portfolio"] = snap
             except Exception as e:
