@@ -64,6 +64,18 @@ def post(text):
             print("Slack 전송 실패:", r.status_code)
 
 
+def post_blocks(text, blocks):
+    url = os.environ.get("SLACK_WEBHOOK_URL")
+    if not url:
+        print("[SLACK 미설정]" + ("" if os.environ.get("CI") else "\n" + text + "\n" + json.dumps(blocks, ensure_ascii=False)[:3000]))
+        return True
+    r = requests.post(url, json={"text": text, "blocks": blocks}, timeout=10)
+    if r.status_code != 200:
+        print("Slack 블록 전송 실패:", r.status_code, r.text[:200])
+        return False
+    return True
+
+
 # ---------------------------------------------------------------- 시세 조회
 def num(s):
     return float(str(s).replace(",", "").replace("+", ""))
@@ -648,6 +660,69 @@ def render_portfolio(every, now, g=None, gp=None, t=None, tp=None, errs=()):
     return "\n".join(lines)
 
 
+def portfolio_table_rows(g=None, gp=None, t=None, tp=None):
+    """Slack table 블록용 행: [종목, 매수금액, 평가금액, 수익률, 이전금액, 현재금액, 등락률]"""
+    rows = [HEAD]
+    if g:
+        rows.append(["[Gate · USDT]", "", "", "", "", "", ""])
+        ps = (gp or {}).get("spot", {})
+        for c, x in sorted(g["spot"].items(), key=lambda kv: -kv[1]["value"]):
+            pv = ps.get(c, {}).get("value")
+            rows.append([c, "-", money(x["value"]), "-", money(pv) if pv else "-", money(x["value"]), _p(pv, x["value"])])
+        f, pf = g["fut"], (gp or {}).get("fut", {})
+        ppos = pf.get("pos", {}) if pf else {}
+        for k, p in f["pos"].items():
+            lev = f"{p['lev']}x" if p["lev"] not in ("", "0", 0) else ""
+            buy = p["value"] * p["entry"] / p["mark"] if p.get("entry") and p.get("mark") else 0
+            ev = buy + p["upnl"] if buy else 0
+            pev = (buy + ppos[k]["upnl"]) if buy and k in ppos else None
+            rows.append([f"{k.replace('_USDT', '')} {p['side']}{lev}", money(buy) if buy else "-",
+                         money(ev) if ev else "-", _p(buy, ev) if buy else "-",
+                         money(pev) if pev else "-", money(ev) if ev else "-", _p(pev, ev) if pev else "-"])
+        if f["equity"] and not f["pos"]:
+            pe = pf.get("equity") if pf else None
+            rows.append(["선물계정", "-", money(f["equity"]), "-", money(pe) if pe else "-", money(f["equity"]), _p(pe, f["equity"])])
+    if t:
+        rows.append(["[토스]", "", "", "", "", "", ""])
+        pit = (tp or {}).get("items", {})
+        for sym, it in sorted(t["items"].items(), key=lambda kv: (kv[1]["cur"] != "KRW", -kv[1]["value"])):
+            c = it["cur"]
+            pv = pit.get(sym, {}).get("value")
+            rows.append([it["name"], smoney(it["buy"], c) if it["buy"] else "-", smoney(it["value"], c),
+                         _p(it["buy"], it["value"]), smoney(pv, c) if pv else "-", smoney(it["value"], c), _p(pv, it["value"])])
+        for c, label in (("KRW", "합계 국내"), ("USD", "합계 미국")):
+            v, b = t["total"].get(c, 0), t.get("buy", {}).get(c, 0)
+            if v or b:
+                pv = tp and tp["total"].get(c)
+                rows.append([label, smoney(b, c) if b else "-", smoney(v, c), _p(b, v),
+                             smoney(pv, c) if pv else "-", smoney(v, c), _p(pv, v)])
+    return rows
+
+
+def portfolio_summary(every, g=None, gp=None, t=None, tp=None, errs=()):
+    L = [f"*💰 보유자산* ({every}시간 변화)"]
+    if g:
+        L.append(f"Gate  *{money(g['total'])} USDT*  {_arrow(gp and gp.get('total'), g['total']) or '첫 조회'}")
+    if t:
+        for c, label in (("KRW", "토스 국내"), ("USD", "토스 미국")):
+            v = t["total"].get(c, 0)
+            if v or t.get("buy", {}).get(c):
+                L.append(f"{label}  *{smoney(v, c)}*  {_arrow(tp and tp['total'].get(c), v) or '첫 조회'}")
+    L += [f"⚠️ {e}" for e in errs]
+    return "\n".join(L)
+
+
+def table_block(rows):
+    cell = lambda x: {"type": "raw_text", "text": str(x) if str(x) else " "}
+    return {"type": "table",
+            "column_settings": [{"align": "left", "is_wrapped": True}] + [{"align": "right"}] * (len(rows[0]) - 1),
+            "rows": [[cell(x) for x in r] for r in rows]}
+
+
+def mrkdwn(text):
+    return {"type": "section", "text": {"type": "mrkdwn", "text": text[:2900]}}
+
+
 # ---------------------------------------------------------------- 정기 리포트
 def report_due(cfg, st, now):
     for h in cfg.get("report_hours_kst") or []:
@@ -724,6 +799,7 @@ def main():
     if force or st.get("hourly") != hour_key:
         parts = []
         every = int(cfg.get("portfolio_interval_h", 4))  # 보유자산은 N시간마다 (프록시 사용량 절약)
+        pf_block = None
         if force or now.hour % every == 0:
             g = t = None
             gp, tp, errs = st.get("portfolio"), st.get("toss"), []
@@ -745,14 +821,26 @@ def main():
                     print("[오류] 토스 조회:", type(e).__name__)
                     errs.append(f"토스 조회 실패 ({str(e)[:160]})")
             if g or t or errs:
-                parts.append(render_portfolio(every, now, g, gp, t, tp, errs))
+                pf_block = (portfolio_summary(every, g, gp, t, tp, errs),
+                            portfolio_table_rows(g, gp, t, tp) if (g or t) else None,
+                            render_portfolio(every, now, g, gp, t, tp, errs))
         if coins and cfg.get("coin_hourly_report", True):
             msg = coin_hourly_report(coins, st, now, force=True)
             if msg:
                 parts.append(msg)
         st["hourly"] = hour_key
-        if parts:
-            post(f"*🕐 {now:%m/%d %H}:00 정기 알림*\n\n" + "\n\n".join(parts))
+        head = f"*🕐 {now:%m/%d %H}:00 정기 알림*"
+        if pf_block:
+            summary, trows, fallback = pf_block
+            blocks = [mrkdwn(head + "\n\n" + summary)]
+            if trows and len(trows) > 1:
+                blocks.append(table_block(trows))
+            if parts:
+                blocks.append(mrkdwn("\n\n".join(parts)))
+            if not post_blocks(head, blocks):  # 표 블록을 못 쓰는 경우 기존 텍스트 표로
+                post(head + "\n\n" + "\n\n".join([fallback] + parts))
+        elif parts:
+            post(head + "\n\n" + "\n\n".join(parts))
     stock_rows = [(a, q) for a, q in rows if a["market"] != "coin"]
     if stock_rows and (mode in ("report", "test") or report_due(cfg, st, now)):
         post(build_report(stock_rows, now))
