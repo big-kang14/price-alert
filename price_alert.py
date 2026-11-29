@@ -42,7 +42,7 @@ def load_state():
                 st = json.load(f)
         except Exception:
             st = {}
-    for k in ("armed", "cool", "levels", "vol", "fail", "reports"):
+    for k in ("armed", "cool", "levels", "seen", "fail", "reports"):
         st.setdefault(k, {})
     return st
 
@@ -75,15 +75,26 @@ def gate_get(path, **params):
     return r.json()
 
 
-def gate_candles(pair, interval, limit):
-    # [시각, 거래대금, 종가, 고가, 저가, 시가, 거래량, 마감여부]
-    rows = gate_get("/spot/candlesticks", currency_pair=pair, interval=interval, limit=limit)
-    return sorted(rows, key=lambda r: int(r[0]))
+def gate_candles(a, interval, limit):
+    """현물/선물 캔들을 공통 형식 {t,o,h,l,c,qv} 리스트(오래된→최신)로 반환"""
+    if a.get("futures"):
+        rows = gate_get("/futures/usdt/candlesticks", contract=a["pair"], interval=interval, limit=limit)
+        out = [{"t": int(r["t"]), "o": num(r["o"]), "h": num(r["h"]), "l": num(r["l"]),
+                "c": num(r["c"]), "qv": num(r.get("sum", 0) or 0)} for r in rows]
+    else:
+        # [시각, 거래대금, 종가, 고가, 저가, 시가, 거래량, 마감여부]
+        rows = gate_get("/spot/candlesticks", currency_pair=a["pair"], interval=interval, limit=limit)
+        out = [{"t": int(r[0]), "o": num(r[5]), "h": num(r[3]), "l": num(r[4]),
+                "c": num(r[2]), "qv": num(r[1])} for r in rows]
+    return sorted(out, key=lambda r: r["t"])
 
 
 def fetch_coin(a):
-    t = gate_get("/spot/tickers", currency_pair=a["pair"])[0]
-    return {"price": num(t["last"]), "day_pct": num(t["change_percentage"]), "open": True}
+    if a.get("futures"):
+        t = gate_get("/futures/usdt/tickers", contract=a["pair"])[0]
+    else:
+        t = gate_get("/spot/tickers", currency_pair=a["pair"])[0]
+    return {"price": num(t["last"]), "day_pct": num(t.get("change_percentage") or 0), "open": True}
 
 
 def yf_daily(sym, tz):
@@ -147,9 +158,13 @@ def fetch_us(a):
 def build_assets(cfg):
     out = []
     for c in cfg.get("coins") or []:
-        sym = str(c["symbol"]).upper()
-        out.append({"id": f"coin:{sym}", "name": sym, "market": "coin",
-                    "pair": c.get("pair", f"{sym}_USDT").upper(), "cfg": c})
+        sym = str(c["symbol"]).upper().lstrip("$")
+        if sym.endswith("USDT") and "_" not in sym and len(sym) > 4:
+            sym = sym[:-4]  # "$BTCUSDT" 같은 표기 허용
+        fut = str(c.get("market", "spot")).lower() in ("futures", "future", "선물")
+        out.append({"id": f"coin{'F' if fut else ''}:{sym}", "name": sym + ("(선물)" if fut else ""),
+                    "market": "coin", "futures": fut,
+                    "pair": str(c.get("pair", f"{sym}_USDT")).upper(), "cfg": c})
     for c in cfg.get("kr_stocks") or []:
         code = str(c["code"]).zfill(6)
         out.append({"id": f"kr:{code}", "name": c.get("name", code), "name_set": "name" in c,
@@ -169,7 +184,19 @@ def fmt(market, p):
         return f"{p:,.0f}원"
     if market == "us":
         return f"${p:,.2f}"
-    return (f"{p:,.2f}" if p >= 1 else f"{p:.6g}") + " USDT"
+    return cnum(p) + " USDT"
+
+
+def cnum(p, ref=None):
+    """코인 가격 표기: 가격 크기에 맞춰 소수 자릿수 결정 (ref가 있으면 그 기준으로 통일)"""
+    import math
+    base = abs(ref if ref else p) or 1
+    d = max(2, min(8, 4 - math.floor(math.log10(base)))) if base < 100 else 2
+    return f"{p:,.{d}f}"
+
+
+def hm(ts):
+    return datetime.fromtimestamp(ts, KST).strftime("%H:%M")
 
 
 def pct(v):
@@ -199,46 +226,70 @@ def check_targets(a, q, st, out):
                     st["armed"][key] = True
 
 
-def check_coin_spike(a, q, cfg, st, out):
+def check_coin_spike(a, cfg, st, out):
+    """1분봉 고가·저가 기준: N분 안에 저가→고가 +X% (급등) / 고가→저가 -X% (급락)"""
     sp = cfg.get("spike") or {}
-    window = int(a["cfg"].get("spike_window_min", sp.get("window_min", 60)))
+    win = int(a["cfg"].get("spike_window_min", sp.get("window_min", 5)))
     thr = float(a["cfg"].get("spike_pct", sp.get("pct", 5)))
-    cool = int(sp.get("cooldown_min", 60)) * 60
-    rows = gate_candles(a["pair"], "5m", window // 5 + 1)
+    cool = int(sp.get("cooldown_min", 15)) * 60
+    rows = gate_candles(a, "1m", 40)
     if not rows:
         return
-    base = num(rows[0][5])
-    if base <= 0:
-        return
-    chg = (q["price"] / base - 1) * 100
-    if abs(chg) < thr:
-        return
-    key = f"{a['id']}:spike:{'up' if chg > 0 else 'down'}"
-    if time.time() - st["cool"].get(key, 0) < cool:
-        return
-    st["cool"][key] = time.time()
-    icon = "🚀" if chg > 0 else "🩸"
-    word = "급등" if chg > 0 else "급락"
-    out.append(f"{icon} *{a['name']}* {window}분간 {pct(chg)} {word} "
-               f"→ {fmt('coin', q['price'])} (24h {pct(q['day_pct'])})")
+    seen = st["seen"].get(a["id"], 0)  # 직전 실행에서 마지막으로 본 1분봉(미완성일 수 있어 다시 봄)
+    best = {}
+    for j, cj in enumerate(rows):
+        if cj["t"] < seen:
+            continue
+        w = rows[max(0, j - win + 1): j + 1]
+        # 같은 1분봉 안에서는 고가·저가 순서를 모르므로 봉 방향(시가→종가)으로 판단
+        bull, bear = cj["c"] >= cj["o"], cj["c"] <= cj["o"]
+        lows = [(r["l"], r["t"]) for r in w[:-1]] + [((cj["l"] if bull else cj["o"]), cj["t"])]
+        highs = [(r["h"], r["t"]) for r in w[:-1]] + [((cj["h"] if bear else cj["o"]), cj["t"])]
+        lo_p = min(p for p, _ in lows)
+        lo_t = max(t for p, t in lows if p == lo_p)   # 가장 최근 저점
+        hi_p = max(p for p, _ in highs)
+        hi_t = max(t for p, t in highs if p == hi_p)  # 가장 최근 고점
+        cand = []
+        if lo_p > 0:
+            cand.append(("up", lo_p, cj["h"], lo_t, cj["t"]))
+        if hi_p > 0:
+            cand.append(("down", hi_p, cj["l"], hi_t, cj["t"]))
+        for side, p0, p1, t0, t1 in cand:
+            chg = (p1 / p0 - 1) * 100
+            if (side == "up" and chg >= thr) or (side == "down" and chg <= -thr):
+                if side not in best or abs(chg) > abs(best[side][0]):
+                    best[side] = (chg, p0, p1, t0, t1)
+    st["seen"][a["id"]] = rows[-1]["t"]
+    for side, (chg, p0, p1, t0, t1) in best.items():
+        key = f"{a['id']}:spike:{side}"
+        if t1 < st["cool"].get(key, 0) + cool:
+            continue
+        st["cool"][key] = t1
+        icon, word = ("🚀", "급등") if side == "up" else ("🩸", "급락")
+        out.append(f"{icon} *{a['name']}* {word} {cnum(p0, p1)} > {cnum(p1, p1)} USDT "
+                   f"({pct(chg)}) {hm(t0) if t0 == t1 else hm(t0) + '~' + hm(t1)}")
 
 
-def check_coin_volume(a, cfg, st, out):
-    mult = cfg.get("volume_surge")
-    if not mult:
-        return
-    rows = gate_candles(a["pair"], "1h", 26)
-    if len(rows) < 26:
-        return
-    last, prev = rows[-2], rows[-26:-2]  # 직전 1시간(마감봉) vs 그 전 24시간 평균
-    avg = sum(num(r[1]) for r in prev) / len(prev)
-    lv = num(last[1])
-    if avg <= 0 or lv < float(mult) * avg or st["vol"].get(a["id"]) == last[0]:
-        return
-    st["vol"][a["id"]] = last[0]
-    o, c = num(last[5]), num(last[2])
-    out.append(f"📊 *{a['name']}* 거래량 급증: 직전 1시간 거래대금이 평소의 {lv / avg:.1f}배 "
-               f"(1시간 {pct((c / o - 1) * 100 if o else 0)}) → {fmt('coin', c)}")
+def coin_hourly_report(coins, st, now, force=False):
+    """매시 정각 기준: 직전 1시간봉 시가(이전가격) > 종가(현재가격)"""
+    key = now.strftime("%Y%m%d%H")
+    if not force and st.get("hourly") == key:
+        return None
+    lines, end_t = [], None
+    for a in coins:
+        try:
+            rows = [r for r in gate_candles(a, "1h", 3) if r["t"] + 3600 <= time.time()]
+            r = rows[-1]
+            end_t = r["t"] + 3600
+            chg = (r["c"] / r["o"] - 1) * 100 if r["o"] else 0
+            lines.append(f"• {a['name']}  {cnum(r['o'], r['c'])} > {cnum(r['c'], r['c'])} USDT ({pct(chg)})")
+        except Exception as e:
+            lines.append(f"• {a['name']}  조회 실패 ({e})")
+    st["hourly"] = key
+    if not lines:
+        return None
+    head = f"*📋 코인 시세* {datetime.fromtimestamp(end_t, KST):%m/%d %H:%M}" if end_t else "*📋 코인 시세*"
+    return head + "\n" + "\n".join(lines)
 
 
 def check_stock_levels(a, q, cfg, st, out):
@@ -298,15 +349,15 @@ def main():
     cfg, st, now = load_config(), load_state(), datetime.now(KST)
     alerts, rows = [], []
 
-    for a in build_assets(cfg):
+    assets = build_assets(cfg)
+    for a in assets:
         try:
             q = FETCH[a["market"]](a)
             st["fail"][a["id"]] = 0
             rows.append((a, q))
             check_targets(a, q, st, alerts)
             if a["market"] == "coin":
-                check_coin_spike(a, q, cfg, st, alerts)
-                check_coin_volume(a, cfg, st, alerts)
+                check_coin_spike(a, cfg, st, alerts)
             elif q["open"]:
                 check_stock_levels(a, q, cfg, st, alerts)
         except Exception as e:
@@ -320,9 +371,14 @@ def main():
         post("✅ 가격 알림 봇 연결 테스트 성공")
     if alerts:
         post("\n".join(alerts))
-    if mode in ("report", "test") or report_due(cfg, st, now):
-        if rows:
-            post(build_report(rows, now))
+    coins = [a for a in assets if a["market"] == "coin"]
+    if coins and cfg.get("coin_hourly_report", True):
+        msg = coin_hourly_report(coins, st, now, force=mode in ("report", "test"))
+        if msg:
+            post(msg)
+    stock_rows = [(a, q) for a, q in rows if a["market"] != "coin"]
+    if stock_rows and (mode in ("report", "test") or report_due(cfg, st, now)):
+        post(build_report(stock_rows, now))
     save_state(st)
 
 
