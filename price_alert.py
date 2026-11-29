@@ -466,11 +466,36 @@ def toss_call(method, path, token=None, account=None, **kw):
     return j
 
 
+def toss_token():
+    """토큰 발급: ① 본문에 client_id/secret (문서 방식) → 실패 시 ② HTTP Basic 인증 방식"""
+    from urllib.parse import urlencode
+    cid = os.environ["TOSS_CLIENT_ID"].strip()
+    sec = os.environ["TOSS_CLIENT_SECRET"].strip()
+    hdr = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}
+    tries = [
+        ("body", dict(data=urlencode({"grant_type": "client_credentials", "client_id": cid, "client_secret": sec}))),
+        ("basic", dict(data=urlencode({"grant_type": "client_credentials"}), auth=(cid, sec))),
+    ]
+    errs = []
+    for label, kw in tries:
+        r = requests.post(TOSS + "/oauth2/token", headers=hdr, proxies=_proxies(), timeout=20,
+                          allow_redirects=False, **kw)
+        print(f"[토스 토큰] 방식={label} 상태={r.status_code} 프록시={'사용' if _proxies() else '미사용'}")
+        try:
+            j = r.json()
+        except Exception:
+            j = {}
+        if r.status_code == 200 and j.get("access_token"):
+            return j["access_token"]
+        if 300 <= r.status_code < 400:
+            errs.append(f"{label}: 리다이렉트 {r.status_code} → {r.headers.get('Location', '')[:80]}")
+        else:
+            errs.append(f"{label}: {r.status_code} {j.get('error', '')} {j.get('error_description', '')}".strip())
+    raise RuntimeError("토스 토큰 발급 실패 — " + " | ".join(errs))
+
+
 def toss_snapshot(st):
-    tok = toss_call("POST", "/oauth2/token", data={
-        "grant_type": "client_credials",
-        "client_id": os.environ["TOSS_CLIENT_ID"], "client_secret": os.environ["TOSS_CLIENT_SECRET"],
-    })["access_token"]
+    tok = toss_token()
     acc = st.get("toss_account")
     if not acc:  # 계좌번호(accountSeq)는 한 번만 조회해서 저장 → 프록시 사용량 절약
         accs = toss_call("GET", "/api/v1/accounts", tok)["result"] or []
