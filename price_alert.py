@@ -653,8 +653,13 @@ def _arrow(a, b):
 HEAD = ["종목", "매수금액", "평가금액", "수익률", "이전금액", "현재금액", "등락률"]
 
 
-def render_portfolio(every, now, g=None, gp=None, t=None, tp=None, errs=()):
-    lines = [f"*💰 보유자산* ({every}시간 변화)", "```"]
+def _since(*prevs):
+    ts = [p["t"] for p in prevs if p and p.get("t")]
+    return f"직전 조회 {datetime.fromtimestamp(max(ts), KST):%m/%d %H:%M} 대비" if ts else "첫 조회"
+
+
+def render_portfolio(now, g=None, gp=None, t=None, tp=None, errs=()):
+    lines = [f"*💰 보유자산* ({_since(gp, tp)})", "```"]
     # 요약
     summ = []
     if g:
@@ -768,8 +773,8 @@ def portfolio_table_rows(g=None, gp=None, t=None, tp=None):
     return rows
 
 
-def portfolio_summary(every, g=None, gp=None, t=None, tp=None, errs=()):
-    L = [f"*💰 보유자산* ({every}시간 변화)"]
+def portfolio_summary(g=None, gp=None, t=None, tp=None, errs=()):
+    L = [f"*💰 보유자산* ({_since(gp, tp)})"]
     if g:
         L.append(f"Gate  *{money(g['total'])} USDT*  {_arrow(gp and gp.get('total'), g['total']) or '첫 조회'}")
     if t:
@@ -877,9 +882,13 @@ def main():
     hour_key = now.strftime("%Y%m%d%H")
     if force or st.get("hourly") != hour_key:
         parts = []
-        every = int(cfg.get("portfolio_interval_h", 4))  # 보유자산은 N시간마다 (프록시 사용량 절약)
+        hours = cfg.get("portfolio_hours_kst")  # 보유자산 조회 시각(KST). 없으면 N시간 간격
+        if hours is not None:
+            due = now.hour in [int(h) for h in hours]
+        else:
+            due = now.hour % int(cfg.get("portfolio_interval_h", 4)) == 0
         pf_block = None
-        if force or now.hour % every == 0:
+        if force or due:
             g = t = None
             gp, tp, errs = st.get("portfolio"), st.get("toss"), []
             if os.environ.get("GATE_API_KEY") and cfg.get("portfolio", True):
@@ -901,9 +910,9 @@ def main():
                     print("[오류] 토스 조회:", type(e).__name__)
                     errs.append(f"토스 조회 실패 ({str(e)[:160]})")
             if g or t or errs:
-                pf_block = (portfolio_summary(every, g, gp, t, tp, errs),
+                pf_block = (portfolio_summary(g, gp, t, tp, errs),
                             portfolio_table_rows(g, gp, t, tp) if (g or t) else None,
-                            render_portfolio(every, now, g, gp, t, tp, errs))
+                            render_portfolio(now, g, gp, t, tp, errs))
         if coins and cfg.get("coin_hourly_report", True):
             msg = coin_hourly_report(coins, st, now, force=True)
             if msg:
