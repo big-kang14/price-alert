@@ -535,6 +535,94 @@ def toss_lines(cur, prev):
     return L
 
 
+# ---------------------------------------------------------------- 보유자산 표 (Gate + 토스)
+def _w(t):
+    import unicodedata
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in t)
+
+
+def _table(rows):
+    """고정폭 표: 첫 열 왼쪽 정렬, 나머지 오른쪽 정렬"""
+    widths = [max(_w(r[i]) for r in rows) for i in range(len(rows[0]))]
+    out = []
+    for r in rows:
+        cells = [r[0] + " " * (widths[0] - _w(r[0]))]
+        cells += [" " * (widths[i] - _w(r[i])) + r[i] for i in range(1, len(r))]
+        out.append("  ".join(cells).rstrip())
+    return "\n".join(out)
+
+
+def _p(a, b):
+    return pct((b / a - 1) * 100) if a else "-"
+
+
+def _arrow(a, b):
+    if not a:
+        return ""
+    v = (b / a - 1) * 100
+    return f"{'▲' if v >= 0 else '▼'} {abs(v):.2f}%"
+
+
+HEAD = ["종목", "매수금액", "평가금액", "수익률", "이전금액", "현재금액", "등락률"]
+
+
+def render_portfolio(every, now, g=None, gp=None, t=None, tp=None, errs=()):
+    lines = [f"*💰 보유자산* ({every}시간 변화)", "```"]
+    # 요약
+    summ = []
+    if g:
+        summ.append(["Gate", f"{money(g['total'])} USDT", _arrow(gp and gp.get('total'), g["total"]) or "첫 조회"])
+    if t:
+        for c, label in (("KRW", "토스 국내"), ("USD", "토스 미국")):
+            v = t["total"].get(c, 0)
+            if v or (t.get("buy", {}).get(c)):
+                pv = tp and tp["total"].get(c)
+                summ.append([label, smoney(v, c), _arrow(pv, v) or "첫 조회"])
+    if summ:
+        lines.append(_table(summ))
+    # Gate 표
+    if g:
+        rows = [HEAD]
+        ps = (gp or {}).get("spot", {})
+        for c, x in sorted(g["spot"].items(), key=lambda kv: -kv[1]["value"]):
+            pv = ps.get(c, {}).get("value")
+            rows.append([c, "-", money(x["value"]), "-", money(pv) if pv else "-", money(x["value"]), _p(pv, x["value"])])
+        f, pf = g["fut"], (gp or {}).get("fut", {})
+        ppos = pf.get("pos", {}) if pf else {}
+        for k, p in f["pos"].items():
+            lev = f"{p['lev']}x" if p["lev"] not in ("", "0", 0) else ""
+            name = f"{k.replace('_USDT', '')} {p['side']}{lev}"
+            buy = p["value"] * p["entry"] / p["mark"] if p.get("entry") and p.get("mark") else 0
+            ev = buy + p["upnl"] if buy else 0
+            pev = (buy + ppos[k]["upnl"]) if buy and k in ppos else None
+            rows.append([name, money(buy) if buy else "-", money(ev) if ev else "-", _p(buy, ev) if buy else "-",
+                         money(pev) if pev else "-", money(ev) if ev else "-", _p(pev, ev) if pev else "-"])
+        if f["equity"] and not f["pos"]:
+            pe = pf.get("equity") if pf else None
+            rows.append(["선물계정", "-", money(f["equity"]), "-", money(pe) if pe else "-", money(f["equity"]), _p(pe, f["equity"])])
+        if len(rows) > 1:
+            lines += ["", "[Gate · USDT]", _table(rows)]
+    # 토스 표
+    if t:
+        rows = [HEAD]
+        pit = (tp or {}).get("items", {})
+        for sym, it in sorted(t["items"].items(), key=lambda kv: (kv[1]["cur"] != "KRW", -kv[1]["value"])):
+            c = it["cur"]
+            pv = pit.get(sym, {}).get("value")
+            rows.append([it["name"], smoney(it["buy"], c) if it["buy"] else "-", smoney(it["value"], c),
+                         _p(it["buy"], it["value"]), smoney(pv, c) if pv else "-", smoney(it["value"], c), _p(pv, it["value"])])
+        for c, label in (("KRW", "합계 국내"), ("USD", "합계 미국")):
+            v, b = t["total"].get(c, 0), t.get("buy", {}).get(c, 0)
+            if v or b:
+                pv = tp and tp["total"].get(c)
+                rows.append([label, smoney(b, c) if b else "-", smoney(v, c), _p(b, v),
+                             smoney(pv, c) if pv else "-", smoney(v, c), _p(pv, v)])
+        lines += ["", "[토스]", _table(rows) if len(rows) > 1 else "보유 종목 없음"]
+    lines.append("```")
+    lines += [f"⚠️ {e}" for e in errs]
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------- 정기 리포트
 def report_due(cfg, st, now):
     for h in cfg.get("report_hours_kst") or []:
@@ -611,26 +699,28 @@ def main():
     if force or st.get("hourly") != hour_key:
         parts = []
         every = int(cfg.get("portfolio_interval_h", 4))  # 보유자산은 N시간마다 (프록시 사용량 절약)
-        if os.environ.get("GATE_API_KEY") and cfg.get("portfolio", True) and (force or now.hour % every == 0):
-            try:
-                snap = portfolio_snapshot(float(cfg.get("portfolio_min_usdt", 1)))
-                body = portfolio_lines(snap, st.get("portfolio"))
-                body += [f"⚠️ 일부 조회 실패 ({e})" for e in snap.get("errs", [])]
-                parts.append(f"*💰 보유자산* ({every}시간 변화)\n" + "\n".join(body))
-                if not force or "portfolio" not in st:  # 수동 테스트가 1시간 비교 기준을 흐트러뜨리지 않게
-                    st["portfolio"] = snap
-            except Exception as e:
-                print("[오류] 보유자산 조회:", type(e).__name__)
-                parts.append(f"*💰 보유자산*\n⚠️ 조회 실패 ({str(e)[:120]})")
-        if os.environ.get("TOSS_CLIENT_ID") and cfg.get("toss_portfolio", True) and (force or now.hour % every == 0):
-            try:
-                snap = toss_snapshot(st)
-                parts.append(f"*📊 보유주식 · 토스* ({every}시간 변화)\n" + "\n".join(toss_lines(snap, st.get("toss"))))
-                if not force or "toss" not in st:
-                    st["toss"] = snap
-            except Exception as e:
-                print("[오류] 토스 조회:", type(e).__name__)
-                parts.append(f"*📊 보유주식 · 토스*\n⚠️ 조회 실패 ({str(e)[:200]})")
+        if force or now.hour % every == 0:
+            g = t = None
+            gp, tp, errs = st.get("portfolio"), st.get("toss"), []
+            if os.environ.get("GATE_API_KEY") and cfg.get("portfolio", True):
+                try:
+                    g = portfolio_snapshot(float(cfg.get("portfolio_min_usdt", 1)))
+                    errs += [f"Gate 일부 조회 실패 ({e})" for e in g.get("errs", [])]
+                    if not force or "portfolio" not in st:
+                        st["portfolio"] = g
+                except Exception as e:
+                    print("[오류] Gate 보유자산:", type(e).__name__)
+                    errs.append(f"Gate 조회 실패 ({str(e)[:160]})")
+            if os.environ.get("TOSS_CLIENT_ID") and cfg.get("toss_portfolio", True):
+                try:
+                    t = toss_snapshot(st)
+                    if not force or "toss" not in st:
+                        st["toss"] = t
+                except Exception as e:
+                    print("[오류] 토스 조회:", type(e).__name__)
+                    errs.append(f"토스 조회 실패 ({str(e)[:160]})")
+            if g or t or errs:
+                parts.append(render_portfolio(every, now, g, gp, t, tp, errs))
         if coins and cfg.get("coin_hourly_report", True):
             msg = coin_hourly_report(coins, st, now, force=True)
             if msg:
