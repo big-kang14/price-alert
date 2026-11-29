@@ -664,18 +664,20 @@ def render_portfolio(every, now, g=None, gp=None, t=None, tp=None, errs=()):
     if t:
         rows = [HEAD]
         pit = (tp or {}).get("items", {})
-        for sym, it in sorted(t["items"].items(), key=lambda kv: (kv[1]["cur"] != "KRW", -kv[1]["value"])):
-            c = it["cur"]
-            pv = pit.get(sym, {}).get("value")
-            rows.append([it["name"], smoney(it["buy"], c) if it["buy"] else "-", smoney(it["value"], c),
-                         _p(it["buy"], it["value"]), smoney(pv, c) if pv else "-", smoney(it["value"], c), _p(pv, it["value"])])
-        for c, label in (("KRW", "합계 국내"), ("USD", "합계 미국")):
+        for c, label in (("KRW", "[국내주식]"), ("USD", "[미국주식]")):
+            its = sorted([(k, x) for k, x in t["items"].items() if x["cur"] == c], key=lambda kv: -kv[1]["value"])
             v, b = t["total"].get(c, 0), t.get("buy", {}).get(c, 0)
-            if v or b:
-                pv = tp and tp["total"].get(c)
-                rows.append([label, smoney(b, c) if b else "-", smoney(v, c), _p(b, v),
-                             smoney(pv, c) if pv else "-", smoney(v, c), _p(pv, v)])
-        lines += ["", "[토스]", _table(rows) if len(rows) > 1 else "보유 종목 없음"]
+            if not its and not v:
+                continue
+            rows.append([label, "", "", "", "", "", ""])
+            for sym, it in its:
+                pv = pit.get(sym, {}).get("value")
+                rows.append([it["name"], smoney(it["buy"], c) if it["buy"] else "-", smoney(it["value"], c),
+                             _p(it["buy"], it["value"]), smoney(pv, c) if pv else "-", smoney(it["value"], c), _p(pv, it["value"])])
+            pv = tp and tp["total"].get(c)
+            rows.append(["합계", smoney(b, c) if b else "-", smoney(v, c), _p(b, v),
+                         smoney(pv, c) if pv else "-", smoney(v, c), _p(pv, v)])
+        lines += ["", _table(rows) if len(rows) > 1 else "보유 종목 없음"]
     lines.append("```")
     lines += [f"⚠️ {e}" for e in errs]
     return "\n".join(lines)
@@ -704,19 +706,20 @@ def portfolio_table_rows(g=None, gp=None, t=None, tp=None):
             pe = pf.get("equity") if pf else None
             rows.append(["선물계정", "-", money(f["equity"]), "-", money(pe) if pe else "-", money(f["equity"]), _p(pe, f["equity"])])
     if t:
-        rows.append(["[토스]", "", "", "", "", "", ""])
         pit = (tp or {}).get("items", {})
-        for sym, it in sorted(t["items"].items(), key=lambda kv: (kv[1]["cur"] != "KRW", -kv[1]["value"])):
-            c = it["cur"]
-            pv = pit.get(sym, {}).get("value")
-            rows.append([it["name"], smoney(it["buy"], c) if it["buy"] else "-", smoney(it["value"], c),
-                         _p(it["buy"], it["value"]), smoney(pv, c) if pv else "-", smoney(it["value"], c), _p(pv, it["value"])])
-        for c, label in (("KRW", "합계 국내"), ("USD", "합계 미국")):
+        for c, label in (("KRW", "[국내주식]"), ("USD", "[미국주식]")):
+            its = sorted([(k, x) for k, x in t["items"].items() if x["cur"] == c], key=lambda kv: -kv[1]["value"])
             v, b = t["total"].get(c, 0), t.get("buy", {}).get(c, 0)
-            if v or b:
-                pv = tp and tp["total"].get(c)
-                rows.append([label, smoney(b, c) if b else "-", smoney(v, c), _p(b, v),
-                             smoney(pv, c) if pv else "-", smoney(v, c), _p(pv, v)])
+            if not its and not v:
+                continue
+            rows.append([label, "", "", "", "", "", ""])
+            for sym, it in its:
+                pv = pit.get(sym, {}).get("value")
+                rows.append([it["name"], smoney(it["buy"], c) if it["buy"] else "-", smoney(it["value"], c),
+                             _p(it["buy"], it["value"]), smoney(pv, c) if pv else "-", smoney(it["value"], c), _p(pv, it["value"])])
+            pv = tp and tp["total"].get(c)
+            rows.append(["합계", smoney(b, c) if b else "-", smoney(v, c), _p(b, v),
+                         smoney(pv, c) if pv else "-", smoney(v, c), _p(pv, v)])
     return rows
 
 
