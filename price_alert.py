@@ -878,6 +878,15 @@ def main():
     if alerts:
         post("\n".join(alerts))
     coins = [a for a in assets if a["market"] == "coin"]
+    if mode == "check" and coins and cfg.get("heartbeat", True):
+        # 매 체크마다 결과 표시: 급등락이 없어도 '정상 체크됨'을 알림
+        spikes = [x for x in alerts if x.startswith(("🚀", "🩸"))]
+        failed = [a["name"] for a in coins if st["fail"].get(a["id"], 0) > 0]
+        if not spikes:
+            msg = f"✅ {now:%H:%M} 체크 · 급등락 없음 ({len(coins) - len(failed)}/{len(coins)}종목)"
+            if failed:
+                msg += f" · 조회 실패: {', '.join(failed)}"
+            post(msg)
     force = mode in ("report", "test")
     hour_key = now.strftime("%Y%m%d%H")
     if force or st.get("hourly") != hour_key:
