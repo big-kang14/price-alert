@@ -875,8 +875,14 @@ def main():
                      f"→ Gate API 키의 Bind IP 목록에 이 IP가 있어야 합니다.")
             except Exception as e:
                 post(f"🔎 프록시 연결 실패: {type(e).__name__} — GATE_PROXY 값을 확인하세요.")
-    if alerts:
-        post("\n".join(alerts))
+    tag = f"<@{cfg['slack_mention']}> " if cfg.get("slack_mention") else ""
+    if alerts:  # 급등·급락만 멘션(휴대폰 알림), 나머지 알림은 그대로
+        spk = [x for x in alerts if x.startswith(("🚀", "🩸"))]
+        etc = [x for x in alerts if x not in spk]
+        if spk:
+            post(tag + "\n".join(spk))
+        if etc:
+            post("\n".join(etc))
     coins = [a for a in assets if a["market"] == "coin"]
     if mode == "check" and coins and cfg.get("heartbeat", True):
         # 매 체크마다 결과 표시: 급등락이 없어도 '정상 체크됨'을 알림
@@ -927,7 +933,7 @@ def main():
             if msg:
                 parts.append(msg)
         st["hourly"] = hour_key
-        head = f"*🕐 {now:%m/%d %H}:00 정기 알림*"
+        head = f"{tag}*🕐 {now:%m/%d %H}:00 정기 알림*"
         if pf_block:
             summary, trows, fallback = pf_block
             blocks = [mrkdwn(head + "\n\n" + summary)]
