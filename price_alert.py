@@ -844,7 +844,7 @@ def main():
             st["fail"][a["id"]] = 0
             rows.append((a, q))
             check_targets(a, q, st, alerts)
-            if a["market"] == "coin":
+            if a["market"] == "coin" and cfg.get("spike_alerts", True):
                 check_coin_spike(a, cfg, st, alerts)
             elif q["open"]:
                 check_stock_levels(a, q, cfg, st, alerts)
@@ -884,7 +884,7 @@ def main():
         if etc:
             post("\n".join(etc))
     coins = [a for a in assets if a["market"] == "coin"]
-    if mode == "check" and coins and cfg.get("heartbeat", True):
+    if mode == "check" and coins and cfg.get("spike_alerts", True) and cfg.get("heartbeat", True):
         # 매 체크마다 결과 표시: 급등락이 없어도 '정상 체크됨'을 알림
         spikes = [x for x in alerts if x.startswith(("🚀", "🩸"))]
         failed = [a["name"] for a in coins if st["fail"].get(a["id"], 0) > 0]
