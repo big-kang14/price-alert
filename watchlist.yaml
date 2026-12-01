@@ -1,7 +1,7 @@
 # 종목 설정 — 바꾸고 싶으면 Claude에게 말하면 됩니다.
 
 coin_hourly_report: true      # 매시 정각: 이전가격 > 현재가격 (등락률)
-portfolio_hours_kst: [0, 8, 10, 20, 22]   # 보유자산(Gate·토스) 조회 시각 KST
+portfolio_hours_kst: [0, 10, 14, 20]   # 보유자산(Gate·토스) 조회 시각 KST
 
 spike_alerts: false           # 급등·급락 알림 + 5분 체크 메시지 (true로 바꾸면 다시 켜짐)
 spike:                        # 급등·급락 기준 (1분봉 고가·저가)
