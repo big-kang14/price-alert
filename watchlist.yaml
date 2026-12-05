@@ -1,19 +1,14 @@
 # 종목 설정 — 바꾸고 싶으면 Claude에게 말하면 됩니다.
 
-coin_hourly_report: true      # 매시 정각: 이전가격 > 현재가격 (등락률)
-portfolio_hours_kst: [0, 10, 14, 20]   # 보유자산(Gate·토스) 조회 시각 KST
+# 보유자산 (토스) — 조회 시각 KST
+portfolio_hours_kst: [0, 10, 14, 20]
+toss_portfolio: true
 
-spike_alerts: false           # 급등·급락 알림 + 5분 체크 메시지 (true로 바꾸면 다시 켜짐)
-spike:                        # 급등·급락 기준 (1분봉 고가·저가)
-  window_min: 5               # 5분 안에
-  pct: 5                      # ±5% 이상
-  cooldown_min: 15            # 같은 방향 재알림 최소 간격
-
-coins:
-  - {symbol: BTC,    market: futures}
-  - {symbol: ELSA,   market: futures}
-  - {symbol: VELVET, market: futures}
-  - {symbol: SPACE,  market: futures}
+# 코인 관련 알림 — 전부 끔 (2026-12-05)
+portfolio: false              # Gate 보유자산
+coin_hourly_report: false     # 매시 코인 시세
+spike_alerts: false           # 급등·급락 + 5분 체크 메시지
+coins: []
 
 report_hours_kst: []
 kr_stocks: []
