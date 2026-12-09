@@ -2,7 +2,7 @@
 
 # 보유자산 (토스) — 조회 시각 KST
 portfolio_hours_kst: [0, 10, 14, 20]
-toss_portfolio: true
+toss_portfolio: false         # 토스 보유자산 알림 끔 (2026-12-09)
 
 # 코인 관련 알림 — 전부 끔 (2026-12-05)
 portfolio: false              # Gate 보유자산
