@@ -1,0 +1,37 @@
+name: toss-sheet
+
+# 토스 보유 종목을 구글 시트(QQQ·TQQQ 포트폴리오 데이터) toss 탭에 하루 한 번 기록 — 조회만, 주문 없음
+on:
+  schedule:
+    - cron: "47 20,21 * * 1-5"   # 한국시간 화~토 05:47, 06:47 (미국장 마감 후, 07:13 포트폴리오 갱신 전)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: toss-sheet
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: 토스 보유 종목 → 시트
+        run: python toss_sheet.py
+        env:
+          GATE_PROXY: ${{ secrets.GATE_PROXY }}
+          TOSS_CLIENT_ID: ${{ secrets.TOSS_CLIENT_ID }}
+          TOSS_CLIENT_SECRET: ${{ secrets.TOSS_CLIENT_SECRET }}
+          GOOGLE_SA_JSON: ${{ secrets.GOOGLE_SA_JSON }}
+          SHEET_ID: 1LKvU3RbjQS1dWJGoLjSe4FLym-r3d-GOjxwBK01W-v0
