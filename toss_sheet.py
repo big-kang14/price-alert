@@ -33,14 +33,29 @@ def holdings():
                     "currency": it.get("currency") or "KRW", "quantity": q,
                     "value": num(mv.get("amount") or 0), "purchase": buy,
                     "avg_price": round(buy / q, 4) if q else 0})
+    return out, tok, acc
+
+
+def cash(tok, acc):
+    """매수 가능 현금 (원화·달러). 실패한 통화는 건너뜀"""
+    out = {}
+    for c in ("KRW", "USD"):
+        try:
+            r = toss_call("GET", "/api/v1/buying-power", tok, acc, params={"currency": c})
+            out[c] = num((r.get("result") or r).get("cashBuyingPower") or 0)
+        except RuntimeError as e:
+            print(f"[경고] 현금({c}) 조회 실패: {e}")
     return out
 
 
 def main():
     now = datetime.now(ZoneInfo("Asia/Seoul"))
-    items = holdings()
-    rows = [HEAD] + [["'" + now.strftime("%Y-%m-%d"), i["symbol"], i["name"], i["currency"], i["quantity"],
-                      i["value"], i["purchase"], i["avg_price"], now.strftime("%Y-%m-%d %H:%M")] for i in items]
+    items, tok, acc = holdings()
+    d, ts = "'" + now.strftime("%Y-%m-%d"), now.strftime("%Y-%m-%d %H:%M")
+    rows = [HEAD] + [[d, i["symbol"], i["name"], i["currency"], i["quantity"],
+                      i["value"], i["purchase"], i["avg_price"], ts] for i in items]
+    for c, v in cash(tok, acc).items():  # 현금은 symbol CASH, 수량 1, 평가액=매입금액=잔액
+        rows.append([d, "CASH", f"현금({c})", c, 1, v, v, v, ts])
     if len(rows) == 1:  # 보유 종목이 없어도 조회 시각은 남김
         rows.append(["'" + now.strftime("%Y-%m-%d"), "", "", "", 0, 0, 0, 0, now.strftime("%Y-%m-%d %H:%M")])
     cred = service_account.Credentials.from_service_account_info(
@@ -52,8 +67,8 @@ def main():
     r = s.put(f"{base}/{TAB}!A1", params={"valueInputOption": "USER_ENTERED"}, json={"values": rows}, timeout=30)
     r.raise_for_status()
     print(f"[시트 기록] {len(rows) - 1}개 종목, {now:%Y-%m-%d %H:%M} KST")
-    for i in items:
-        print(f"  {i['symbol']:<8} {i['quantity']:>12} {i['currency']}")
+    for r in rows[1:]:
+        print(f"  {r[1]:<8} {r[4]:>12} {r[3]}")
 
 
 if __name__ == "__main__":
