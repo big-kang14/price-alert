@@ -6,7 +6,7 @@ on:
     - cron: "47 20,21 * * 1-5"   # 한국시간 화~토 05:47, 06:47 (GitHub 스케줄은 늦을 수 있어 보조용)
   push:
     branches: [main]
-    paths: ["trigger/portfolio.txt"]   # 대시보드 '자산 최신화' 버튼과 매일 07:13 예약 작업이 이 파일을 바꿔 실행
+    paths: ["trigger/portfolio.txt"]   # 이 파일을 바꿔 push하면 바로 실행 (수동용). 아침 갱신·대시보드 버튼은 price-alert 작업의 refresh_check.py가 처리
   workflow_dispatch:
 
 permissions:
