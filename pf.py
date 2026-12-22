@@ -154,7 +154,15 @@ if today_state!=prev_state:
     tgt=tw_now*idx;move=tq-tgt
     if today_state==0:acts.append(f"추세 이탈: TQQQ 약 {abs(move)/10000:,.0f}만원어치를 팔아 QQQM으로 옮기고, 지수 적립 비율을 1배 {round((1-tw_now)*100)} : TQQQ {round(tw_now*100)}로 바꾸세요.")
     else:acts.append(f"추세 회복: QQQM(또는 신규 적립금) 약 {abs(move)/10000:,.0f}만원어치를 팔아 TQQQ로 옮기고, 지수 적립 비율을 1배 {round((1-tw_now)*100)} : TQQQ {round(tw_now*100)}로 바꾸세요.")
-if tqp is not None and abs(tqp-tw_now)>BAND:acts.append(f"리밸런싱: 지수 안 TQQQ 비중 {tqp*100:.0f}% (목표 {tw_now*100:.0f}%). 주식모으기 비율을 조정하거나 연말 공제 한도 안에서 옮기세요.")
+# 리밸런싱: 팔지 않고 새 돈으로만 목표 비율에 맞추는 금액 (세금 없음)
+rb_flag,rb_tk,rb_krw=0,"",0
+if tqp is not None and abs(tqp-tw_now)>BAND:
+    rb_flag=1
+    if tqp<tw_now:
+        rb_tk="TQQQ";rb_krw=round((tw_now*idx-tq)/(1-tw_now),-4);how=f"토스에서 TQQQ 약 {rb_krw/10000:,.0f}만원 추가 매수"
+    else:
+        rb_tk="1배";rb_krw=round(tq/tw_now-idx,-4);how=f"ISA에서 국내 나스닥100 ETF(또는 토스 QQQM) 약 {rb_krw/10000:,.0f}만원 추가 매수"
+    acts.append(f"리밸런싱: 지수 안 TQQQ 비중 {tqp*100:.0f}% (목표 {tw_now*100:.0f}%). 팔지 않고 맞추려면 {how}. 한 번에 사기 부담되면 주식모으기에서 {'TQQQ' if rb_tk=='TQQQ' else '1배'} 쪽 금액을 늘려 천천히 맞춰도 돼요.")
 if stp>SMAX:acts.append(f"개별 종목 비중 {stp*100:.0f}% (상한 {SMAX*100:.0f}%). 개별 종목 추가 매수를 멈추세요.")
 # ---- 관심 종목: 종목별 하락 기준 (최근 5년 하락폭 분포의 하위 25%·10%, 데이터 2년 미만이면 -25%·-40%) ----
 WL=[r for r in rows("watchlist") if r.get("ticker") and str(r.get("active","Y")).strip().upper()!="N"] if os.path.exists(f"{I}/watchlist.json") else []
@@ -189,7 +197,7 @@ vx=[last(VX,d) for d in dates[-2:]]
 if vx[0] is not None and vx[1] is not None and vx[1]>=35 and vx[0]<35:acts.append(f"시장 폭락 신호: VIX {vx[1]:.0f}. 관심 종목 매수 기회를 확인하세요.")
 days_since=(dt.date.fromisoformat(D)-dt.date.fromisoformat(last_ev)).days if last_ev else ""
 i=len(dates)-1;ma=MA[i]
-status=[{"date":D,"trend":"정상 (TQQQ 30%)" if today_state==1 else "이탈 (TQQQ 15%)","trend_state":today_state,"changed":int(today_state!=prev_state),"qqq":round(Q[D][0],2),"ma200":round(ma,2),"gap_pct":round((qa[i]/ma-1)*100,2),"exit_below":round(ma*(1-BUF)*Q[D][0]/qa[i],2),"reenter_above":round(ma*(1+BUF)*Q[D][0]/qa[i],2),"vix":round(last(VX,D) or 0,2),"usdkrw":round(fx,1),"total_krw":round(tot),"cost_krw":round(cost),"pl_krw":round(tot-cost),"pl_pct":round((tot/cost-1)*100,2) if cost else "","tqqq_in_index_pct":round(tqp*100,1) if tqp is not None else "","tqqq_target_pct":round(tw_now*100,1),"stock_pct":round(stp*100,1),"stock_target_pct":round(ST*100),"realized_ytd_krw":round(ry),"tax_room_krw":round(max(0,2500000-ry)),"actions":" / ".join(acts) or "할 일 없음","source":SRC,"cash_krw":round(cashv),"cash_pct":round(cashv/tot*100,1) if tot else 0,"war_usd":round(war_usd,2),"days_since_signal":days_since,"usd_cash":round(usd_cash,2),"krw_cash":round(krw_cash),"sgov_usd":round(sgov_usd,2)}]
+status=[{"date":D,"trend":"정상 (TQQQ 30%)" if today_state==1 else "이탈 (TQQQ 15%)","trend_state":today_state,"changed":int(today_state!=prev_state),"qqq":round(Q[D][0],2),"ma200":round(ma,2),"gap_pct":round((qa[i]/ma-1)*100,2),"exit_below":round(ma*(1-BUF)*Q[D][0]/qa[i],2),"reenter_above":round(ma*(1+BUF)*Q[D][0]/qa[i],2),"vix":round(last(VX,D) or 0,2),"usdkrw":round(fx,1),"total_krw":round(tot),"cost_krw":round(cost),"pl_krw":round(tot-cost),"pl_pct":round((tot/cost-1)*100,2) if cost else "","tqqq_in_index_pct":round(tqp*100,1) if tqp is not None else "","tqqq_target_pct":round(tw_now*100,1),"stock_pct":round(stp*100,1),"stock_target_pct":round(ST*100),"realized_ytd_krw":round(ry),"tax_room_krw":round(max(0,2500000-ry)),"actions":" / ".join(acts) or "할 일 없음","source":SRC,"cash_krw":round(cashv),"cash_pct":round(cashv/tot*100,1) if tot else 0,"war_usd":round(war_usd,2),"days_since_signal":days_since,"usd_cash":round(usd_cash,2),"krw_cash":round(krw_cash),"sgov_usd":round(sgov_usd,2),"rebal_flag":rb_flag,"rebal_buy":rb_tk,"rebal_buy_krw":rb_krw}]
 mk=[["date","qqq","tqqq","vix","usdkrw","ma200","gap_pct","trend_state"]]
 for j in range(max(0,len(dates)-400),len(dates)):
     d=dates[j];r=Q[d][0]/qa[j]

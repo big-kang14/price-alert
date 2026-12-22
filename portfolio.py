@@ -93,7 +93,7 @@ def main():
             json.dump(v, open(os.path.join(ind, f"{k}.json"), "w"), ensure_ascii=False)
         mk = get(s, base, "market!A1:A5000")
         open(os.path.join(ind, "market_last.txt"), "w").write(mk[-1][0].lstrip("'") if len(mk) > 1 else "")
-        prev = get(s, base, "status!A1:AG2")
+        prev = get(s, base, "status!A1:AJ2")
         ph = prev[0] if prev else []
         pv = dict(zip(ph, prev[1])) if len(prev) > 1 else {}
 
@@ -123,6 +123,9 @@ def main():
         vx = [a for a in al["actions"] if a.startswith("시장 폭락 신호")]
         if vx:
             msgs.append("🚨 *VIX 급등*\n" + vx[0])
+    if st.get("rebal_flag") == 1 and str(pv.get("rebal_flag", "")) != "1":  # 목표에서 벗어난 첫날만
+        rb = [a for a in al["actions"] if a.startswith("리밸런싱")]
+        msgs.append("⚖️ *리밸런싱 필요*\n" + (rb[0] if rb else "") + f"\n<{DASH}|대시보드 열기>")
     if sat and not wk_done:
         on = [r for r in sig[1:] if r[9] in (1, 2)]
         nxt = f"${st['exit_below']} 아래로 마감하면 이탈" if st["trend_state"] == 1 else f"${st['reenter_above']} 위로 마감하면 회복"
@@ -162,7 +165,7 @@ def main():
     row = row + [now.strftime("%Y-%m-%d %H:%M"),
                  "'" + D if (imm_done or sent) else pv.get("alerted_for", ""),
                  "'" + D if (wk_done or (sat and sent)) else pv.get("weekly_for", "")]
-    put(s, base, "status!A1:AG2", [head, row])
+    put(s, base, "status!A1:AJ2", [head, row])
     print(f"[완료] {now:%Y-%m-%d %H:%M} KST · 기준 종가 {D} · 알림 {len(msgs)}건{'' if sent else ' (전송 실패 있음)'}")
 
 
