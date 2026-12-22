@@ -1,8 +1,5 @@
-"""토스증권 보유 종목을 구글 시트 toss 탭에 기록 (조회만, 주문 없음)
-
-필요한 환경변수: TOSS_CLIENT_ID, TOSS_CLIENT_SECRET, GATE_PROXY(Fixie 고정 IP),
-GOOGLE_SA_JSON(서비스 계정 키 JSON 전체), SHEET_ID
-"""
+"""임시 진단: 보유 종목에 미국주식이 잡히는지만 확인 (수량·금액 출력 안 함, 시트 기록 안 함)"""
+from collections import Counter
 import json
 import os
 from datetime import datetime
@@ -36,25 +33,11 @@ def holdings():
     return out
 
 
-def main():
-    now = datetime.now(ZoneInfo("Asia/Seoul"))
-    items = holdings()
-    rows = [HEAD] + [["'" + now.strftime("%Y-%m-%d"), i["symbol"], i["name"], i["currency"], i["quantity"],
-                      i["value"], i["purchase"], i["avg_price"], now.strftime("%Y-%m-%d %H:%M")] for i in items]
-    if len(rows) == 1:  # 보유 종목이 없어도 조회 시각은 남김
-        rows.append(["'" + now.strftime("%Y-%m-%d"), "", "", "", 0, 0, 0, 0, now.strftime("%Y-%m-%d %H:%M")])
-    cred = service_account.Credentials.from_service_account_info(
-        json.loads(os.environ["GOOGLE_SA_JSON"]), scopes=["https://www.googleapis.com/auth/spreadsheets"])
-    s = AuthorizedSession(cred)
-    base = f"https://sheets.googleapis.com/v4/spreadsheets/{os.environ['SHEET_ID'].strip()}/values"
-    r = s.post(f"{base}/{TAB}!A1:I500:clear", timeout=30)
-    r.raise_for_status()
-    r = s.put(f"{base}/{TAB}!A1", params={"valueInputOption": "USER_ENTERED"}, json={"values": rows}, timeout=30)
-    r.raise_for_status()
-    print(f"[시트 기록] {len(rows) - 1}개 종목, {now:%Y-%m-%d %H:%M} KST")
-    for i in items:
-        print(f"  {i['symbol']:<8} {i['quantity']:>12} {i['currency']}")
-
-
 if __name__ == "__main__":
-    main()
+    items = holdings()
+    print("[진단] 통화별 종목 수:", dict(Counter(i["currency"] for i in items)))
+    for s in ("TQQQ", "QQQM"):
+        m = [i for i in items if i["symbol"].upper() == s]
+        print(f"[진단] {s}:", "있음" if m else "없음",
+              {k: bool(m[0][k]) for k in ("quantity", "value", "purchase", "avg_price")} if m else "")
+    print("[진단] GOOGLE_SA_JSON 등록:", bool(os.environ.get("GOOGLE_SA_JSON", "").strip()))
