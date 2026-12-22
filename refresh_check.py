@@ -9,7 +9,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 CELL = "config!B11"
-UPD = "status!AE2"   # updated_at (portfolio.py가 기록)
+UPD = "status!A1:AJ2"   # 헤더에서 updated_at 열을 찾아 읽음 (열 위치가 바뀌어도 동작)
 FAIL = "config!B12"  # 아침 갱신 실패 알림을 보낸 날짜
 
 
@@ -18,7 +18,8 @@ def daily_due(s, base, portfolio):
     if now.isoweekday() not in (2, 3, 4, 5, 6) or now.hour < 7:
         return False
     v = portfolio.get(s, base, UPD)
-    last = (v[0][0] if v and v[0] else "").strip().lstrip("'")
+    row = dict(zip(v[0], v[1])) if len(v) > 1 else {}
+    last = str(row.get("updated_at", "")).strip().lstrip("'")
     return last < now.strftime("%Y-%m-%d") + " 07:00"
 
 
