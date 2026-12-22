@@ -66,9 +66,7 @@ def main():
     r.raise_for_status()
     r = s.put(f"{base}/{TAB}!A1", params={"valueInputOption": "USER_ENTERED"}, json={"values": rows}, timeout=30)
     r.raise_for_status()
-    print(f"[시트 기록] {len(rows) - 1}개 종목, {now:%Y-%m-%d %H:%M} KST")
-    for r in rows[1:]:
-        print(f"  {r[1]:<8} {r[4]:>12} {r[3]}")
+    print(f"[시트 기록] {now:%Y-%m-%d %H:%M} KST")  # 공개 저장소라 종목·수량·금액은 로그에 남기지 않음
 
 
 if __name__ == "__main__":
