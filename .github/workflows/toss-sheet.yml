@@ -1,9 +1,12 @@
 name: toss-sheet
 
-# 토스 보유 종목을 구글 시트(QQQ·TQQQ 포트폴리오 데이터) toss 탭에 하루 한 번 기록 — 조회만, 주문 없음
+# 토스 보유 종목 → 시트 toss 탭, 이어서 포트폴리오 계산 → 시트 + 슬랙 알림 — 조회·계산만, 주문 없음
 on:
   schedule:
-    - cron: "47 20,21 * * 1-5"   # 한국시간 화~토 05:47, 06:47 (미국장 마감 후, 07:13 포트폴리오 갱신 전)
+    - cron: "47 20,21 * * 1-5"   # 한국시간 화~토 05:47, 06:47 (GitHub 스케줄은 늦을 수 있어 보조용)
+  push:
+    branches: [main]
+    paths: ["trigger/portfolio.txt"]   # 대시보드 '자산 최신화' 버튼과 매일 07:13 예약 작업이 이 파일을 바꿔 실행
   workflow_dispatch:
 
 permissions:
@@ -16,7 +19,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
 
@@ -35,3 +38,11 @@ jobs:
           TOSS_CLIENT_SECRET: ${{ secrets.TOSS_CLIENT_SECRET }}
           GOOGLE_SA_JSON: ${{ secrets.GOOGLE_SA_JSON }}
           SHEET_ID: 1LKvU3RbjQS1dWJGoLjSe4FLym-r3d-GOjxwBK01W-v0
+
+      - name: 포트폴리오 계산 → 시트·슬랙
+        if: always()   # 토스 조회가 실패해도 시세·신호는 갱신 (토스 탭은 지난 값 사용)
+        run: python portfolio.py
+        env:
+          GOOGLE_SA_JSON: ${{ secrets.GOOGLE_SA_JSON }}
+          SHEET_ID: 1LKvU3RbjQS1dWJGoLjSe4FLym-r3d-GOjxwBK01W-v0
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
