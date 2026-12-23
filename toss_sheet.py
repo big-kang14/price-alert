@@ -49,10 +49,10 @@ def cash(tok, acc):
 
 
 def transactions(tok, acc):
-    """매수·매도 거래내역 전체 (계좌 개설일부터). 공개 로그에는 건수만 남김"""
+    """매수·매도·주식 입출고(분할·병합 포함) 거래내역 전체 (계좌 개설일부터). 공개 로그에는 건수만 남김"""
     out, cur = [], None
     for _ in range(200):  # 안전장치: 최대 2만 건
-        params = {"transactionTypes": "BUY,SELL", "limit": 100}
+        params = {"transactionTypes": "BUY,SELL,SECURITIES_TRANSFER_IN,SECURITIES_TRANSFER_OUT", "limit": 100}
         if cur:
             params["cursor"] = cur
         r = (toss_call("GET", "/api/v1/transactions", tok, acc, params=params).get("result") or {})
@@ -63,49 +63,84 @@ def transactions(tok, acc):
     return out
 
 
+ORDER = {"SECURITIES_TRANSFER_OUT": 0, "SECURITIES_TRANSFER_IN": 1, "BUY": 2, "SELL": 3}
+
+
 def realized(txs):
-    """종목별 선입선출(먼저 산 것부터 판 것으로 계산)로 연도·시장별 원화 실현손익.
-    매수 원가 = 정산금액(수수료 포함), 매도 대금 = 정산금액(수수료·세금 차감). 미국주식은 각 거래의 적용 환율로 원화 환산.
-    귀속 연도는 결제일 기준."""
+    """연도·시장·종목별 실현손익을 세 가지 방식으로 계산.
+    - realized_krw: 원화·선입선출 (매수·매도 때 각 거래의 적용 환율, 양도세 계산에 가까운 방식)
+    - realized_usd_fifo: 달러·선입선출
+    - realized_usd_avg: 달러·평균단가 (증권사 앱 표시 방식에 가까움)
+    매수 원가 = 정산금액(수수료 포함), 매도 대금 = 정산금액(수수료·세금 차감). 귀속 연도는 결제일 기준.
+    주식 출고(분할·병합 등) 때 빠진 물량의 원가는 같은 종목의 다음 입고 물량으로 넘김."""
     last_fx = next((num(t["exchangeRate"]) for t in sorted(txs, key=lambda t: t.get("settlementDate") or "", reverse=True)
                     if t.get("exchangeRate")), 0)
-    rows = sorted((t for t in txs if not t.get("isCancellation") and t.get("symbol") and t.get("quantity")),
-                  key=lambda t: (t.get("settlementDate") or "9999", 0 if t["transactionType"] == "BUY" else 1, t.get("transactionTime") or "~"))
-    # 같은 결제일 안에서는 매수를 먼저 (당일 매수·매도, 미결제 거래의 순서가 뒤집혀 원가가 0이 되는 것 방지)
-    lots, res = {}, {}
-    for t in rows:
-        mk = t.get("marketCountry") or ("US" if t.get("currency") == "USD" else "KR")
-        sym, q = t["symbol"], num(t["quantity"])
-        net = num(t.get("netAmount") if t.get("netAmount") is not None else t.get("amount") or 0)
-        fx = 1.0 if t.get("currency") != "USD" else (num(t["exchangeRate"]) if t.get("exchangeRate") else last_fx)
-        est = t.get("currency") == "USD" and not t.get("exchangeRate")
-        krw = net * fx
-        L = lots.setdefault((mk, sym), [])
-        if t["transactionType"] == "BUY":
-            L.append([q, krw / q if q else 0])
-            continue
-        y = (t.get("settlementDate") or "")[:4]
-        k = (y, mk, sym)
-        r = res.setdefault(k, {"pnl": 0.0, "sell": 0.0, "n": 0, "note": set()})
-        need, cost = q, 0.0
-        while need > 1e-9 and L:
-            take = min(need, L[0][0])
-            cost += take * L[0][1]
-            L[0][0] -= take
-            need -= take
+    rows = sorted((t for t in txs if not t.get("isCancellation") and t.get("symbol") and t.get("quantity")
+                   and t.get("transactionType") in ORDER),
+                  key=lambda t: (t.get("settlementDate") or "9999", ORDER[t["transactionType"]], t.get("transactionTime") or "~"))
+    fifo, avg, stash, res = {}, {}, {}, {}
+
+    def take(L, q):  # 선입선출로 q주를 꺼내 (원화 원가, 달러 원가, 모자란 수량)
+        ck = cu = 0.0
+        while q > 1e-9 and L:
+            n = min(q, L[0][0])
+            ck += n * L[0][1]; cu += n * L[0][2]
+            L[0][0] -= n; q -= n
             if L[0][0] <= 1e-9:
                 L.pop(0)
-        if need > 1e-9:
+        return ck, cu, q
+
+    for t in rows:
+        typ = t["transactionType"]
+        mk = t.get("marketCountry") or ("US" if t.get("currency") == "USD" else "KR")
+        key, q = (mk, t["symbol"]), num(t["quantity"])
+        usd = t.get("currency") == "USD"
+        net = num(t.get("netAmount") if t.get("netAmount") is not None else t.get("amount") or 0)
+        fx = 1.0 if not usd else (num(t["exchangeRate"]) if t.get("exchangeRate") else last_fx)
+        L = fifo.setdefault(key, [])
+        A = avg.setdefault(key, [0.0, 0.0])  # 수량, 달러 원가 합계
+        if typ == "SECURITIES_TRANSFER_OUT":
+            ck, cu, _ = take(L, q)
+            au = A[1] * min(1.0, q / A[0]) if A[0] > 1e-9 else 0.0
+            A[0] = max(0.0, A[0] - q); A[1] -= au
+            st = stash.setdefault(key, [0.0, 0.0, 0.0])
+            st[0] += ck; st[1] += cu; st[2] += au
+            continue
+        if typ == "SECURITIES_TRANSFER_IN":
+            st = stash.pop(key, None) or [0.0, 0.0, 0.0]
+            L.append([q, st[0] / q if q else 0, st[1] / q if q else 0])
+            A[0] += q; A[1] += st[2]
+            continue
+        if typ == "BUY":
+            L.append([q, net * fx / q if q else 0, (net if usd else 0) / q if q else 0])
+            A[0] += q; A[1] += net if usd else 0
+            continue
+        y = (t.get("settlementDate") or "")[:4]
+        r = res.setdefault((y, mk, t["symbol"]), {"pk": 0.0, "pf": 0.0, "pa": 0.0, "sell": 0.0, "n": 0, "note": set()})
+        ck, cu, short = take(L, q)
+        au = A[1] * min(1.0, q / A[0]) if A[0] > 1e-9 else 0.0
+        A[0] = max(0.0, A[0] - q); A[1] -= au
+        if short > 1e-9:
             r["note"].add("매수 기록 부족(원가 0으로 계산)")
-        if est:
+        if usd and not t.get("exchangeRate"):
             r["note"].add("미결제 포함(추정 환율)")
-        if not t.get("settled", True):
-            r["note"].add("미결제 포함")
-        r["pnl"] += krw - cost
-        r["sell"] += krw
+        r["pk"] += net * fx - ck
+        if usd:
+            r["pf"] += net - cu; r["pa"] += net - au
+        r["sell"] += net * fx
         r["n"] += 1
-    return [[y, mk, sym, round(v["pnl"]), round(v["sell"]), v["n"], " · ".join(sorted(v["note"]))]
+    return [[y, mk, sym, round(v["pk"]), round(v["sell"]), v["n"], " · ".join(sorted(v["note"])), round(v["pa"], 2), round(v["pf"], 2)]
             for (y, mk, sym), v in sorted(res.items())]
+
+
+def debug_rows(txs, symbols):
+    """확인용: 지정한 종목의 거래 원본 (비공개 시트에만 기록)"""
+    out = [["settlementDate", "type", "symbol", "quantity", "filledPrice", "amount", "netAmount", "exchangeRate", "settled", "isCancellation"]]
+    for t in sorted(txs, key=lambda t: (t.get("settlementDate") or "", t.get("transactionTime") or "")):
+        if t.get("symbol") in symbols:
+            out.append([t.get("settlementDate"), t.get("transactionType"), t.get("symbol"), t.get("quantity"), t.get("filledPrice"),
+                        t.get("amount"), t.get("netAmount"), t.get("exchangeRate"), t.get("settled"), t.get("isCancellation")])
+    return out
 
 
 def main():
@@ -128,16 +163,25 @@ def main():
     r.raise_for_status()
     # 실현손익 (realized 탭) — 실패해도 보유 종목 기록은 유지
     try:
-        rz = realized(transactions(tok, acc))
+        txs = transactions(tok, acc)
+        rz = realized(txs)
         sid = os.environ["SHEET_ID"].strip()
         meta = s.get(f"https://sheets.googleapis.com/v4/spreadsheets/{sid}", params={"fields": "sheets.properties.title"}, timeout=30).json()
         if "realized" not in [x["properties"]["title"] for x in meta.get("sheets", [])]:
             s.post(f"https://sheets.googleapis.com/v4/spreadsheets/{sid}:batchUpdate",
                    json={"requests": [{"addSheet": {"properties": {"title": "realized"}}}]}, timeout=30).raise_for_status()
-        s.post(f"{base}/realized!A1:H2000:clear", timeout=30).raise_for_status()
-        head = [["year", "market", "symbol", "realized_krw", "sell_krw", "sells", "note", "updated_at"]]
+        s.post(f"{base}/realized!A1:J2000:clear", timeout=30).raise_for_status()
+        head = [["year", "market", "symbol", "realized_krw", "sell_krw", "sells", "note", "updated_at", "realized_usd_avg", "realized_usd_fifo"]]
         s.put(f"{base}/realized!A1", params={"valueInputOption": "RAW"},
-              json={"values": head + [r + [ts] for r in rz] or head}, timeout=30).raise_for_status()
+              json={"values": head + [r[:7] + [ts] + r[7:] for r in rz]}, timeout=30).raise_for_status()
+        dbg = [x.strip().upper() for x in os.environ.get("DEBUG_SYMBOLS", "MSTU").split(",") if x.strip()]
+        if dbg:
+            if "realized_debug" not in [x["properties"]["title"] for x in meta.get("sheets", [])]:
+                s.post(f"https://sheets.googleapis.com/v4/spreadsheets/{sid}:batchUpdate",
+                       json={"requests": [{"addSheet": {"properties": {"title": "realized_debug"}}}]}, timeout=30).raise_for_status()
+            s.post(f"{base}/realized_debug!A1:J2000:clear", timeout=30).raise_for_status()
+            s.put(f"{base}/realized_debug!A1", params={"valueInputOption": "RAW"},
+                  json={"values": [[("" if c is None else str(c)) for c in r] for r in debug_rows(txs, set(dbg))]}, timeout=30).raise_for_status()
         print(f"[실현손익] {len(rz)}개 행 기록")
     except Exception as e:
         print("[경고] 실현손익 계산 실패:", type(e).__name__, str(e)[:120])
