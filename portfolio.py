@@ -96,7 +96,7 @@ def main():
             json.dump(v, open(os.path.join(ind, f"{k}.json"), "w"), ensure_ascii=False)
         mk = get(s, base, "market!A1:A5000")
         open(os.path.join(ind, "market_last.txt"), "w").write(mk[-1][0].lstrip("'") if len(mk) > 1 else "")
-        prev = get(s, base, "status!A1:AL2")
+        prev = get(s, base, "status!A1:AM2")
         ph = prev[0] if prev else []
         pv = dict(zip(ph, prev[1])) if len(prev) > 1 else {}
 
@@ -147,7 +147,7 @@ def main():
         if isinstance(st["days_since_signal"], int) and st["days_since_signal"] >= 180:
             lines.append("관심 종목 매수 신호가 6개월째 없어요. 대기 자금을 계속 둘지 검토해 보세요")
         if now.month == 12:
-            lines.append(f"올해 실현 이익: 해외 {won(st['realized_ytd_krw'])} (공제 한도까지 {won(st['tax_room_krw'])}) · 국내 {won(st['realized_kr_krw'])}")
+            lines.append(f"올해 실현 이익: 해외 {won(st['realized_ytd_krw'])} (토스 앱 기준 ${st.get('realized_usd_avg') or 0:,.2f}, 공제 한도까지 {won(st['tax_room_krw'])}) · 국내 {won(st['realized_kr_krw'])}")
         lines.append(f"할 일: {st['actions']}")
         lines.append(f"<{DASH}|대시보드 열기>")
         msgs.append("\n".join(lines))
@@ -168,7 +168,7 @@ def main():
     row = row + ["'" + now.strftime("%Y-%m-%d %H:%M"),   # 글자로 저장 (날짜 서식으로 바뀌지 않게)
                  "'" + D if (imm_done or sent) else pv.get("alerted_for", ""),
                  "'" + D if (wk_done or (sat and sent)) else pv.get("weekly_for", "")]
-    put(s, base, "status!A1:AL2", [head, row])
+    put(s, base, "status!A1:AM2", [head, row])
     print(f"[완료] {now:%Y-%m-%d %H:%M} KST · 기준 종가 {D} · 알림 {len(msgs)}건{'' if sent else ' (전송 실패 있음)'}")
 
 
