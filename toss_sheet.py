@@ -68,7 +68,8 @@ ORDER = {"SECURITIES_TRANSFER_OUT": 0, "SECURITIES_TRANSFER_IN": 1, "BUY": 2, "S
 
 def realized(txs):
     """연도·시장·종목별 실현손익을 세 가지 방식으로 계산.
-    - realized_krw: 원화·선입선출 (매수·매도 때 각 거래의 적용 환율, 양도세 계산에 가까운 방식)
+    - realized_krw: 원화·이동평균 (매수·매도 때 각 거래의 적용 환율, 토스증권 양도세 계산 방식)
+    - realized_krw_fifo: 원화·선입선출 (세법 원칙 방식, 참고용)
     - realized_usd_fifo: 달러·선입선출
     - realized_usd_avg: 달러·평균단가 (증권사 앱 표시 방식에 가까움)
     매수 원가 = 정산금액(수수료 포함), 매도 대금 = 정산금액(수수료·세금 차감). 귀속 연도는 결제일 기준.
@@ -101,13 +102,14 @@ def realized(txs):
         net = num(t.get("netAmount") if t.get("netAmount") is not None else t.get("amount") or 0)
         fx = 1.0 if not usd else (num(t["exchangeRate"]) if t.get("exchangeRate") else last_fx)
         L = fifo.setdefault(key, [])
-        A = avg.setdefault(key, [0.0, 0.0])  # 수량, 달러 원가 합계
+        A = avg.setdefault(key, [0.0, 0.0, 0.0])  # 수량, 달러 원가 합계, 원화 원가 합계
         if typ == "SECURITIES_TRANSFER_OUT" and (mk, t["symbol"], t.get("settlementDate")) in ins:
             ck, cu, _ = take(L, q)
-            au = A[1] * min(1.0, q / A[0]) if A[0] > 1e-9 else 0.0
-            A[0] = max(0.0, A[0] - q); A[1] -= au
-            st = stash.setdefault(key, [0.0, 0.0, 0.0, 0.0])
-            st[0] += ck; st[1] += cu; st[2] += au; st[3] += q
+            fr = min(1.0, q / A[0]) if A[0] > 1e-9 else 0.0
+            au, ak = A[1] * fr, A[2] * fr
+            A[0] = max(0.0, A[0] - q); A[1] -= au; A[2] -= ak
+            st = stash.setdefault(key, [0.0, 0.0, 0.0, 0.0, 0.0])
+            st[0] += ck; st[1] += cu; st[2] += au; st[3] += q; st[4] += ak
             continue
         if typ == "SECURITIES_TRANSFER_IN":
             st = stash.pop(key, None)
@@ -118,9 +120,9 @@ def realized(txs):
                 A[0] *= ratio
                 split[key] = (t.get("settlementDate") or "", ratio)
             else:
-                st = st or [0.0, 0.0, 0.0, 0.0]
+                st = st or [0.0, 0.0, 0.0, 0.0, 0.0]
             L.append([q, st[0] / q if q else 0, st[1] / q if q else 0])
-            A[0] += q; A[1] += st[2]
+            A[0] += q; A[1] += st[2]; A[2] += st[4]
             continue
         if typ == "SECURITIES_TRANSFER_OUT":  # 입고 없는 출고: 직전 분할·병합(10일 이내) 뒤 남은 옛 주식 정리면 새 단위로 환산
             sp = split.get(key)
@@ -128,16 +130,19 @@ def realized(txs):
                 q = q * sp[1]
         if typ == "BUY":
             L.append([q, net * fx / q if q else 0, (net if usd else 0) / q if q else 0])
-            A[0] += q; A[1] += net if usd else 0
+            A[0] += q; A[1] += net if usd else 0; A[2] += net * fx
             continue
         lone_out = typ == "SECURITIES_TRANSFER_OUT"
         if lone_out:
             net = 0.0
         y = (t.get("settlementDate") or "")[:4]
-        r = res.setdefault((y, mk, t["symbol"]), {"pk": 0.0, "pf": 0.0, "pa": 0.0, "sell": 0.0, "n": 0, "note": set()})
+        r = res.setdefault((y, mk, t["symbol"]), {"pk": 0.0, "pka": 0.0, "pf": 0.0, "pa": 0.0, "sell": 0.0, "n": 0, "note": set()})
         ck, cu, short = take(L, q)
-        au = A[1] * min(1.0, q / A[0]) if A[0] > 1e-9 else 0.0
-        A[0] = max(0.0, A[0] - q); A[1] -= au
+        fr = min(1.0, q / A[0]) if A[0] > 1e-9 else 0.0
+        au, ak = A[1] * fr, A[2] * fr
+        if A[0] + 1e-9 < q:
+            short = max(short, q - A[0])
+        A[0] = max(0.0, A[0] - q); A[1] -= au; A[2] -= ak
         if lone_out:  # 단주 정리 등: 물량·원가만 빼고 손익에는 넣지 않음 (대금은 거래내역에 따로 입금돼 계산 불가)
             r["note"].add("단주 정리·출고 있음(손익 제외)")
             continue
@@ -146,11 +151,13 @@ def realized(txs):
         if usd and not t.get("exchangeRate") and not lone_out:
             r["note"].add("미결제 포함(추정 환율)")
         r["pk"] += net * fx - ck
+        r["pka"] += net * fx - ak
         if usd:
             r["pf"] += net - cu; r["pa"] += net - au
         r["sell"] += net * fx
         r["n"] += 0 if lone_out else 1
-    return [[y, mk, sym, round(v["pk"]), round(v["sell"]), v["n"], " · ".join(sorted(v["note"])), round(v["pa"], 2), round(v["pf"], 2)]
+    # realized_krw = 원화·이동평균 (토스 양도세 계산 방식), realized_krw_fifo = 원화·선입선출 (참고)
+    return [[y, mk, sym, round(v["pka"]), round(v["sell"]), v["n"], " · ".join(sorted(v["note"])), round(v["pa"], 2), round(v["pf"], 2), round(v["pk"])]
             for (y, mk, sym), v in sorted(res.items())]
 
 
@@ -191,8 +198,8 @@ def main():
         if "realized" not in [x["properties"]["title"] for x in meta.get("sheets", [])]:
             s.post(f"https://sheets.googleapis.com/v4/spreadsheets/{sid}:batchUpdate",
                    json={"requests": [{"addSheet": {"properties": {"title": "realized"}}}]}, timeout=30).raise_for_status()
-        s.post(f"{base}/realized!A1:J2000:clear", timeout=30).raise_for_status()
-        head = [["year", "market", "symbol", "realized_krw", "sell_krw", "sells", "note", "updated_at", "realized_usd_avg", "realized_usd_fifo"]]
+        s.post(f"{base}/realized!A1:K2000:clear", timeout=30).raise_for_status()
+        head = [["year", "market", "symbol", "realized_krw", "sell_krw", "sells", "note", "updated_at", "realized_usd_avg", "realized_usd_fifo", "realized_krw_fifo"]]
         s.put(f"{base}/realized!A1", params={"valueInputOption": "RAW"},
               json={"values": head + [r[:7] + [ts] + r[7:] for r in rz]}, timeout=30).raise_for_status()
         dbg = [x.strip().upper() for x in os.environ.get("DEBUG_SYMBOLS", "MSTU").split(",") if x.strip()]

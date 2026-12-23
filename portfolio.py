@@ -21,7 +21,7 @@ from google.oauth2 import service_account
 KST = ZoneInfo("Asia/Seoul")
 DASH = "https://claude.ai/artifact/MTeeTeR4rURZheDH7B2p9X"
 READ = {"config": "config!A1:C50", "plan": "plan!A1:G100", "ledger": "ledger!A1:G5000",
-        "toss": "toss!A1:I500", "watchlist": "watchlist!A1:C200", "realized": "realized!A1:J2000"}
+        "toss": "toss!A1:I500", "watchlist": "watchlist!A1:C200", "realized": "realized!A1:K2000"}
 
 
 def session():
