@@ -5,7 +5,7 @@ GOOGLE_SA_JSON(서비스 계정 키 JSON 전체), SHEET_ID
 """
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from google.auth.transport.requests import AuthorizedSession
@@ -78,7 +78,10 @@ def realized(txs):
     rows = sorted((t for t in txs if not t.get("isCancellation") and t.get("symbol") and t.get("quantity")
                    and t.get("transactionType") in ORDER),
                   key=lambda t: (t.get("settlementDate") or "9999", ORDER[t["transactionType"]], t.get("transactionTime") or "~"))
-    fifo, avg, stash, res = {}, {}, {}, {}
+    fifo, avg, stash, res, split = {}, {}, {}, {}, {}
+    # 같은 날 입고가 있는 출고 = 분할·병합(원가를 새 주식으로 넘김). 입고 없는 출고 = 단주 정리 등 처분(대금 0으로 봄)
+    ins = {((t.get("marketCountry") or ("US" if t.get("currency") == "USD" else "KR")), t["symbol"], t.get("settlementDate"))
+           for t in rows if t["transactionType"] == "SECURITIES_TRANSFER_IN"}
 
     def take(L, q):  # 선입선출로 q주를 꺼내 (원화 원가, 달러 원가, 모자란 수량)
         ck = cu = 0.0
@@ -99,36 +102,54 @@ def realized(txs):
         fx = 1.0 if not usd else (num(t["exchangeRate"]) if t.get("exchangeRate") else last_fx)
         L = fifo.setdefault(key, [])
         A = avg.setdefault(key, [0.0, 0.0])  # 수량, 달러 원가 합계
-        if typ == "SECURITIES_TRANSFER_OUT":
+        if typ == "SECURITIES_TRANSFER_OUT" and (mk, t["symbol"], t.get("settlementDate")) in ins:
             ck, cu, _ = take(L, q)
             au = A[1] * min(1.0, q / A[0]) if A[0] > 1e-9 else 0.0
             A[0] = max(0.0, A[0] - q); A[1] -= au
-            st = stash.setdefault(key, [0.0, 0.0, 0.0])
-            st[0] += ck; st[1] += cu; st[2] += au
+            st = stash.setdefault(key, [0.0, 0.0, 0.0, 0.0])
+            st[0] += ck; st[1] += cu; st[2] += au; st[3] += q
             continue
         if typ == "SECURITIES_TRANSFER_IN":
-            st = stash.pop(key, None) or [0.0, 0.0, 0.0]
+            st = stash.pop(key, None)
+            if st and st[3] > 1e-9 and q > 1e-9:
+                ratio = q / st[3]  # 병합 10:1이면 0.1
+                for lot in L:  # 바뀌지 못한 남은 옛 주식(단주)도 새 주식 단위로 환산
+                    lot[0] *= ratio; lot[1] /= ratio; lot[2] /= ratio
+                A[0] *= ratio
+                split[key] = (t.get("settlementDate") or "", ratio)
+            else:
+                st = st or [0.0, 0.0, 0.0, 0.0]
             L.append([q, st[0] / q if q else 0, st[1] / q if q else 0])
             A[0] += q; A[1] += st[2]
             continue
+        if typ == "SECURITIES_TRANSFER_OUT":  # 입고 없는 출고: 직전 분할·병합(10일 이내) 뒤 남은 옛 주식 정리면 새 단위로 환산
+            sp = split.get(key)
+            if sp and sp[0] and (t.get("settlementDate") or "") <= (datetime.fromisoformat(sp[0]) + timedelta(days=10)).strftime("%Y-%m-%d"):
+                q = q * sp[1]
         if typ == "BUY":
             L.append([q, net * fx / q if q else 0, (net if usd else 0) / q if q else 0])
             A[0] += q; A[1] += net if usd else 0
             continue
+        lone_out = typ == "SECURITIES_TRANSFER_OUT"
+        if lone_out:
+            net = 0.0
         y = (t.get("settlementDate") or "")[:4]
         r = res.setdefault((y, mk, t["symbol"]), {"pk": 0.0, "pf": 0.0, "pa": 0.0, "sell": 0.0, "n": 0, "note": set()})
         ck, cu, short = take(L, q)
         au = A[1] * min(1.0, q / A[0]) if A[0] > 1e-9 else 0.0
         A[0] = max(0.0, A[0] - q); A[1] -= au
+        if lone_out:  # 단주 정리 등: 물량·원가만 빼고 손익에는 넣지 않음 (대금은 거래내역에 따로 입금돼 계산 불가)
+            r["note"].add("단주 정리·출고 있음(손익 제외)")
+            continue
         if short > 1e-9:
             r["note"].add("매수 기록 부족(원가 0으로 계산)")
-        if usd and not t.get("exchangeRate"):
+        if usd and not t.get("exchangeRate") and not lone_out:
             r["note"].add("미결제 포함(추정 환율)")
         r["pk"] += net * fx - ck
         if usd:
             r["pf"] += net - cu; r["pa"] += net - au
         r["sell"] += net * fx
-        r["n"] += 1
+        r["n"] += 0 if lone_out else 1
     return [[y, mk, sym, round(v["pk"]), round(v["sell"]), v["n"], " · ".join(sorted(v["note"])), round(v["pa"], 2), round(v["pf"], 2)]
             for (y, mk, sym), v in sorted(res.items())]
 
