@@ -70,7 +70,8 @@ def realized(txs):
     last_fx = next((num(t["exchangeRate"]) for t in sorted(txs, key=lambda t: t.get("settlementDate") or "", reverse=True)
                     if t.get("exchangeRate")), 0)
     rows = sorted((t for t in txs if not t.get("isCancellation") and t.get("symbol") and t.get("quantity")),
-                  key=lambda t: (t.get("settlementDate") or "9999", t.get("transactionTime") or "~"))
+                  key=lambda t: (t.get("settlementDate") or "9999", 0 if t["transactionType"] == "BUY" else 1, t.get("transactionTime") or "~"))
+    # 같은 결제일 안에서는 매수를 먼저 (당일 매수·매도, 미결제 거래의 순서가 뒤집혀 원가가 0이 되는 것 방지)
     lots, res = {}, {}
     for t in rows:
         mk = t.get("marketCountry") or ("US" if t.get("currency") == "USD" else "KR")
