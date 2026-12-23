@@ -165,7 +165,7 @@ def main():
     clear(s, base, "signals!A1:P200")
     put(s, base, "signals!A1", sig)
     head, row = status[0] + ["updated_at", "alerted_for", "weekly_for"], status[1]
-    row = row + [now.strftime("%Y-%m-%d %H:%M"),
+    row = row + ["'" + now.strftime("%Y-%m-%d %H:%M"),   # 글자로 저장 (날짜 서식으로 바뀌지 않게)
                  "'" + D if (imm_done or sent) else pv.get("alerted_for", ""),
                  "'" + D if (wk_done or (sat and sent)) else pv.get("weekly_for", "")]
     put(s, base, "status!A1:AL2", [head, row])

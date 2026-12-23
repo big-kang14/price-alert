@@ -9,7 +9,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 CELL = "config!B11"
-UPD = "status!A1:AJ2"   # 헤더에서 updated_at 열을 찾아 읽음 (열 위치가 바뀌어도 동작)
+UPD = "status!A1:AZ2"   # 헤더에서 updated_at 열을 찾아 읽음 (열 위치가 바뀌어도 동작)
 FAIL = "config!B12"  # 아침 갱신 실패 알림을 보낸 날짜
 
 
@@ -20,7 +20,14 @@ def daily_due(s, base, portfolio):
     v = portfolio.get(s, base, UPD)
     row = dict(zip(v[0], v[1])) if len(v) > 1 else {}
     last = str(row.get("updated_at", "")).strip().lstrip("'")
-    return last < now.strftime("%Y-%m-%d") + " 07:00"
+    try:  # 시트가 날짜 일련번호(예: 46378.78)로 돌려준 경우
+        from datetime import timedelta
+        last = (datetime(1899, 12, 30) + timedelta(days=float(last))).strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        pass
+    ok = len(last) >= 16 and last[4] == "-"
+    print(f"[정기 갱신 확인] 마지막 갱신 {last if ok else '읽을 수 없음'}")
+    return (not ok) or last < now.strftime("%Y-%m-%d") + " 07:00"
 
 
 def main():
