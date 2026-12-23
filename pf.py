@@ -111,7 +111,8 @@ for r in evs:
     if r["type"] in("buy","plan_buy"):h["sh"]+=r["shares"];h["cu"]+=r["shares"]*r["price_usd"];h["ck"]+=ak
     else:
         fr_=r["shares"]/h["sh"] if h["sh"] else 0;bk=h["ck"]*fr_
-        y=r["date"][:4];real[y]=real.get(y,0)+ak-bk
+        y=r["date"][:4]
+        if not iskr(t):real[y]=real.get(y,0)+ak-bk   # ISA(국내 상장 ETF) 매도는 해외주식 공제와 무관해서 제외
         h["sh"]-=r["shares"];h["cu"]*=1-fr_;h["ck"]-=bk
 fx=last(FX,D) or 0
 hold=[]
@@ -149,7 +150,13 @@ for h in hold:
     h["target_pct"]=round(tw_now*(1-ST)*100,1) if h["ticker"]=="TQQQ" else ""
 hold.sort(key=lambda h:-h["value_krw"])
 tqp=tq/idx if idx else None;stp=stk/tot if tot else 0
-acts=[];y=D[:4];ry=real.get(y,0)
+acts=[];y=D[:4];ry=real.get(y,0);ry_kr=0;RZN=""
+# 토스 거래내역으로 계산한 실현손익(realized 탭)이 있으면 그것을 씀: 해외(US)는 양도세 공제 대상, 국내(KR)는 따로 표시
+RZ=[r for r in rows("realized") if r.get("year")] if os.path.exists(f"{I}/realized.json") else []
+if RZ:
+    ry=sum(f(r.get("realized_krw")) for r in RZ if r["year"]==y and r.get("market")=="US")
+    ry_kr=sum(f(r.get("realized_krw")) for r in RZ if r["year"]==y and r.get("market")=="KR")
+    RZN=" · ".join(sorted({n for r in RZ if r["year"]==y for n in str(r.get("note","")).split(" · ") if n}))
 if today_state!=prev_state:
     tgt=tw_now*idx;move=tq-tgt
     if today_state==0:acts.append(f"추세 이탈: TQQQ 약 {abs(move)/10000:,.0f}만원어치를 팔아 QQQM으로 옮기고, 지수 적립 비율을 1배 {round((1-tw_now)*100)} : TQQQ {round(tw_now*100)}로 바꾸세요.")
@@ -197,7 +204,7 @@ vx=[last(VX,d) for d in dates[-2:]]
 if vx[0] is not None and vx[1] is not None and vx[1]>=35 and vx[0]<35:acts.append(f"시장 폭락 신호: VIX {vx[1]:.0f}. 관심 종목 매수 기회를 확인하세요.")
 days_since=(dt.date.fromisoformat(D)-dt.date.fromisoformat(last_ev)).days if last_ev else ""
 i=len(dates)-1;ma=MA[i]
-status=[{"date":D,"trend":"정상 (TQQQ 30%)" if today_state==1 else "이탈 (TQQQ 15%)","trend_state":today_state,"changed":int(today_state!=prev_state),"qqq":round(Q[D][0],2),"ma200":round(ma,2),"gap_pct":round((qa[i]/ma-1)*100,2),"exit_below":round(ma*(1-BUF)*Q[D][0]/qa[i],2),"reenter_above":round(ma*(1+BUF)*Q[D][0]/qa[i],2),"vix":round(last(VX,D) or 0,2),"usdkrw":round(fx,1),"total_krw":round(tot),"cost_krw":round(cost),"pl_krw":round(tot-cost),"pl_pct":round((tot/cost-1)*100,2) if cost else "","tqqq_in_index_pct":round(tqp*100,1) if tqp is not None else "","tqqq_target_pct":round(tw_now*100,1),"stock_pct":round(stp*100,1),"stock_target_pct":round(ST*100),"realized_ytd_krw":round(ry),"tax_room_krw":round(max(0,2500000-ry)),"actions":" / ".join(acts) or "할 일 없음","source":SRC,"cash_krw":round(cashv),"cash_pct":round(cashv/tot*100,1) if tot else 0,"war_usd":round(war_usd,2),"days_since_signal":days_since,"usd_cash":round(usd_cash,2),"krw_cash":round(krw_cash),"sgov_usd":round(sgov_usd,2),"rebal_flag":rb_flag,"rebal_buy":rb_tk,"rebal_buy_krw":rb_krw}]
+status=[{"date":D,"trend":"정상 (TQQQ 30%)" if today_state==1 else "이탈 (TQQQ 15%)","trend_state":today_state,"changed":int(today_state!=prev_state),"qqq":round(Q[D][0],2),"ma200":round(ma,2),"gap_pct":round((qa[i]/ma-1)*100,2),"exit_below":round(ma*(1-BUF)*Q[D][0]/qa[i],2),"reenter_above":round(ma*(1+BUF)*Q[D][0]/qa[i],2),"vix":round(last(VX,D) or 0,2),"usdkrw":round(fx,1),"total_krw":round(tot),"cost_krw":round(cost),"pl_krw":round(tot-cost),"pl_pct":round((tot/cost-1)*100,2) if cost else "","tqqq_in_index_pct":round(tqp*100,1) if tqp is not None else "","tqqq_target_pct":round(tw_now*100,1),"stock_pct":round(stp*100,1),"stock_target_pct":round(ST*100),"realized_ytd_krw":round(ry),"realized_kr_krw":round(ry_kr),"realized_note":RZN,"tax_room_krw":round(max(0,2500000-ry)),"actions":" / ".join(acts) or "할 일 없음","source":SRC,"cash_krw":round(cashv),"cash_pct":round(cashv/tot*100,1) if tot else 0,"war_usd":round(war_usd,2),"days_since_signal":days_since,"usd_cash":round(usd_cash,2),"krw_cash":round(krw_cash),"sgov_usd":round(sgov_usd,2),"rebal_flag":rb_flag,"rebal_buy":rb_tk,"rebal_buy_krw":rb_krw}]
 mk=[["date","qqq","tqqq","vix","usdkrw","ma200","gap_pct","trend_state"]]
 for j in range(max(0,len(dates)-400),len(dates)):
     d=dates[j];r=Q[d][0]/qa[j]
