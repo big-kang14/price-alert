@@ -57,6 +57,20 @@ def slack(text):
     return True
 
 
+def fear_greed():
+    """CNN 공포·탐욕 지수(0~100). 비공식 경로라 실패하면 None"""
+    try:
+        r = requests.get("https://production.dataviz.cnn.io/index/fearandgreed/graphdata", timeout=20, headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+            "Accept": "application/json", "Referer": "https://edition.cnn.com/", "Origin": "https://edition.cnn.com"})
+        r.raise_for_status()
+        d = r.json()["fear_and_greed"]
+        return [round(float(d["score"])), round(float(d["previous_1_week"])), "'" + str(d["timestamp"])[:10]]
+    except Exception as e:
+        print("[경고] 공포·탐욕 지수 조회 실패:", type(e).__name__, getattr(getattr(e, "response", None), "status_code", ""))
+        return None
+
+
 def usd(v):
     return f"${float(v):,.0f}"
 
@@ -96,7 +110,7 @@ def main():
             json.dump(v, open(os.path.join(ind, f"{k}.json"), "w"), ensure_ascii=False)
         mk = get(s, base, "market!A1:A5000")
         open(os.path.join(ind, "market_last.txt"), "w").write(mk[-1][0].lstrip("'") if len(mk) > 1 else "")
-        prev = get(s, base, "status!A1:AM2")
+        prev = get(s, base, "status!A1:AP2")
         ph = prev[0] if prev else []
         pv = dict(zip(ph, prev[1])) if len(prev) > 1 else {}
 
@@ -164,11 +178,13 @@ def main():
     put(s, base, "holdings!A1", holdings)
     clear(s, base, "signals!A1:P200")
     put(s, base, "signals!A1", sig)
-    head, row = status[0] + ["updated_at", "alerted_for", "weekly_for"], status[1]
+    head, row = status[0] + ["updated_at", "alerted_for", "weekly_for", "fear_score", "fear_week", "fear_date"], status[1]
     row = row + ["'" + now.strftime("%Y-%m-%d %H:%M"),   # 글자로 저장 (날짜 서식으로 바뀌지 않게)
                  "'" + D if (imm_done or sent) else pv.get("alerted_for", ""),
                  "'" + D if (wk_done or (sat and sent)) else pv.get("weekly_for", "")]
-    put(s, base, "status!A1:AM2", [head, row])
+    row = row + (fear_greed() or [pv.get("fear_score", ""), pv.get("fear_week", ""),  # 실패하면 지난 값과 그 날짜 유지
+                                  "'" + pv["fear_date"].lstrip("'") if pv.get("fear_date") else ""])
+    put(s, base, "status!A1:AP2", [head, row])
     print(f"[완료] {now:%Y-%m-%d %H:%M} KST · 기준 종가 {D} · 알림 {len(msgs)}건{'' if sent else ' (전송 실패 있음)'}")
 
 
